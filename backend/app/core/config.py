@@ -1,0 +1,126 @@
+"""Typed configuration; never expose validation inputs or configuration dumps."""
+
+from pathlib import Path
+from typing import Literal
+
+from dotenv.parser import parse_stream
+from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings.exceptions import SettingsError
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+class ConfigurationError(RuntimeError):
+    """A safe error containing field names only."""
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        extra="ignore",
+        case_sensitive=False,
+        hide_input_in_errors=True,
+        env_file_encoding="utf-8-sig",
+    )
+
+    app_env: Literal["development", "dev", "test", "staging", "production", "prod"] = "development"
+    service_name: str = Field(default="jwm-api", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    log_dir: Path = PROJECT_ROOT / "logs"
+    log_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
+    log_backup_count: int = Field(default=14, ge=1, le=365)
+
+    postgres_host: str | None = None
+    postgres_port: int = Field(default=5432, ge=1, le=65535)
+    postgres_db: str | None = None
+    postgres_user: str | None = None
+    postgres_password: SecretStr | None = None
+    redis_host: str | None = None
+    redis_port: int = Field(default=6379, ge=1, le=65535)
+    redis_password: SecretStr | None = None
+    minio_endpoint: str | None = None
+    minio_access_key: SecretStr | None = None
+    minio_secret_key: SecretStr | None = None
+    minio_secure: bool = True
+    minio_bucket: str | None = None
+    milvus_uri: str | None = None
+    milvus_db: str | None = None
+    milvus_user: str | None = None
+    milvus_password: SecretStr | None = None
+    embedding_url: str | None = None
+    embedding_port: int | None = Field(default=None, ge=1, le=65535)
+    embedding_model: str | None = None
+    embedding_dimension: int | None = Field(default=None, gt=0)
+    deepseek_base_url: str | None = None
+    deepseek_model: str | None = None
+    deepseek_api_key: SecretStr | None = None
+    dashscope_workspace_id: str | None = None
+    dashscope_compatible_mode_base: str | None = None
+    dashscope_base_url: str | None = None
+    dashscope_compatible_api_base: str | None = None
+    dashscope_region: str | None = None
+    dashscope_api_key: SecretStr | None = None
+    rerank_model: str | None = None
+    external_processing_enabled: bool = False
+    jwt_secret: SecretStr = Field(min_length=32)
+    jwt_issuer: str = "jwm"
+    jwt_audience: str = "jwm-api"
+    jwt_algorithm: Literal["HS256"] = "HS256"
+    keycloak_base_url: str | None = None
+    keycloak_realm: str | None = None
+    keycloak_client_id: str | None = None
+    keycloak_client_secret: SecretStr | None = None
+    langfuse_host: str | None = None
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
+    otel_endpoint: str | None = None
+    prometheus_url: str | None = None
+    grafana_url: str | None = None
+    loki_url: str | None = None
+    tempo_url: str | None = None
+    uptime_kuma_url: str | None = None
+
+    @field_validator("log_dir")
+    @classmethod
+    def resolve_log_dir(cls, value: Path) -> Path:
+        return (PROJECT_ROOT / value).resolve() if not value.is_absolute() else value
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env in {"production", "prod", "staging"}
+
+    def secret_values(self) -> tuple[str, ...]:
+        return tuple(
+            value.get_secret_value()
+            for value in self.__dict__.values()
+            if isinstance(value, SecretStr) and value.get_secret_value()
+        )
+
+
+def check_env_file(path: Path) -> None:
+    """Reject malformed lines and conflicting duplicates without printing values."""
+    seen: dict[str, str | None] = {}
+    with path.open(encoding="utf-8-sig") as stream:
+        for binding in parse_stream(stream):
+            if binding.error:
+                raise ConfigurationError(f"Invalid .env syntax at line {binding.original.line}")
+            if binding.key is not None:
+                key = binding.key.upper()
+                if key in seen and seen[key] != binding.value:
+                    raise ConfigurationError(f"Conflicting duplicate setting: {key}")
+                seen[key] = binding.value
+
+
+def load_settings(env_file: Path | None = PROJECT_ROOT / ".env") -> Settings:
+    """OS environment overrides the repository-root dotenv; None disables dotenv."""
+    try:
+        if env_file is not None and env_file.exists():
+            check_env_file(env_file)
+        return Settings(_env_file=env_file)
+    except ValidationError as exc:
+        fields = sorted({str(error["loc"][0]).upper() for error in exc.errors()})
+        raise ConfigurationError("Invalid or missing settings: " + ", ".join(fields)) from None
+    except SettingsError:
+        raise ConfigurationError("Unable to parse settings; check configuration types") from None
+    except (OSError, UnicodeError):
+        raise ConfigurationError("Unable to read configuration file") from None
