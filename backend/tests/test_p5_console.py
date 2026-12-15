@@ -14,6 +14,34 @@ def get(env, path, role="admin", **kwargs):
     return env["client"].get("/api/v1" + path, headers=auth(env["tokens"][role]), **kwargs)
 
 
+def test_operations_guards_infrastructure_metrics_even_after_cached_admin_access(env):
+    class FakeMonitor:
+        calls = 0
+
+        async def snapshot(self):
+            self.calls += 1
+            return {
+                "host": {"hostname": "test-host"},
+                "services": [],
+                "checked_at": "2026-12-16T00:00:00+00:00",
+                "duration_ms": 1,
+            }
+
+    monitor = FakeMonitor()
+    env["client"].app.state.operations_monitor = monitor
+    assert env["client"].get("/api/v1/operations").status_code == 401
+    assert get(env, "/operations", "employee").status_code == 403
+    assert monitor.calls == 0
+    response = get(env, "/operations")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["host"]["hostname"] == "test-host"
+    assert response.json()["summary"] == {"available": 1, "required": 1}
+    assert "password" not in response.text
+    assert get(env, "/operations", "employee").status_code == 403
+    assert monitor.calls == 1
+
+
 def mutate(env, path, payload, role="admin", method="PUT", revision=None):
     revision = revision or get(env, "/me", role).json()["revision"]
     return env["client"].request(

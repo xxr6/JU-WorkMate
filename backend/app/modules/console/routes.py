@@ -5,11 +5,11 @@ from typing import Literal
 from uuid import UUID
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
-from app.api import Context, Revision, ensure_admin
+from app.api import Context, Revision, ensure_admin, get_database
 from app.core.config import PROJECT_ROOT
 from app.core.errors import SecurityError
 from app.infrastructure import tables as t
@@ -22,10 +22,12 @@ from app.modules.authorization.policy import (
     rbac,
     require,
 )
+from app.modules.console.monitoring import Monitor, http_link, safe_url
 from app.modules.knowledge.routes import document_access
 from app.modules.knowledge.schemas import UploadMetadata
 from app.modules.organization.schemas import Assignment, Input
 from app.modules.organization.service import changed, get_row, mutation
+from app.modules.retrieval.routes import Auth
 
 router = APIRouter(prefix="/api/v1", tags=["console"])
 
@@ -295,26 +297,56 @@ async def dashboard(ctx: Context):
 
 
 @router.get("/operations")
-async def operations(request: Request, ctx: Context):
-    session, principal = ctx
-    await require(session, principal, "system.manage")
-    jobs = (
-        (
-            await session.execute(
-                sa.select(t.jobs.c.status, sa.func.count().label("count")).group_by(t.jobs.c.status)
+async def operations(request: Request, response: Response, identity: Auth):
+    response.headers["Cache-Control"] = "no-store"
+    _, principal = identity
+    # Release the tenant transaction before network checks; cached metrics never bypass auth.
+    async with get_database(request).transaction(principal.tenant_id) as session:
+        await require(session, principal, "system.manage")
+        jobs = [
+            dict(row)
+            for row in (
+                await session.execute(
+                    sa.select(t.jobs.c.status, sa.func.count().label("count")).group_by(
+                        t.jobs.c.status
+                    )
+                )
             )
-        )
-        .mappings()
-        .all()
-    )
+            .mappings()
+            .all()
+        ]
+        last_update = await session.scalar(sa.select(sa.func.max(t.jobs.c.updated_at)))
     settings = request.app.state.settings
+    if not hasattr(request.app.state, "operations_monitor"):
+        request.app.state.operations_monitor = Monitor(settings)
+    snapshot = await request.app.state.operations_monitor.snapshot()
+    services = [
+        {
+            "key": "postgres",
+            "name": "PostgreSQL",
+            "required": True,
+            "status": "up",
+            "endpoint": safe_url(f"{settings.postgres_host}:{settings.postgres_port}", "tcp"),
+            "admin_url": http_link(settings.postgres_admin_url),
+            "latency_ms": None,
+            "detail": "本次请求已完成身份、权限及租户任务查询（真实数据库连接）",
+        },
+        *snapshot["services"],
+    ]
+    required = [row for row in services if row["required"]]
     return {
+        **snapshot,
+        "services": services,
+        "summary": {
+            "available": sum(row["status"] == "up" for row in required),
+            "required": len(required),
+        },
         "database_ready": request.app.state.database_ready,
         "storage_enabled": settings.storage_enabled,
         "external_processing_enabled": settings.external_processing_enabled,
         "service_version": request.app.version,
         "jobs": jobs,
-        "last_job_update": await session.scalar(sa.select(sa.func.max(t.jobs.c.updated_at))),
+        "last_job_update": last_update,
     }
 
 

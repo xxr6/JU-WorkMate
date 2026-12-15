@@ -48,7 +48,7 @@ def embed(settings, texts):
 
 
 class VectorIndex:
-    def __init__(self, settings):
+    def __init__(self, settings, *, timeout=15):
         # pymilvus.settings calls load_dotenv() at import. Never let it import unrelated
         # migration credentials into the process environment or override explicit settings.
         previous = os.environ.get("PYTHON_DOTENV_DISABLED")
@@ -70,7 +70,7 @@ class VectorIndex:
             if settings.milvus_password
             else "",
             db_name=settings.milvus_db or "default",
-            timeout=15,
+            timeout=timeout,
             grpc_options={"grpc.enable_http_proxy": 0},
         )
 

@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     postgres_migration_user: str | None = None
     postgres_migration_password: SecretStr | None = None
     database_enabled: bool = False
+    postgres_admin_url: str | None = None
+    redis_admin_url: str | None = None
+    milvus_admin_url: str | None = None
+    minio_console_url: str | None = None
     access_token_minutes: int = Field(default=15, ge=1, le=60)
     refresh_token_days: int = Field(default=7, ge=1, le=30)
     login_attempt_limit: int = Field(default=10, ge=1, le=100)
