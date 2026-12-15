@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jwm-backend"
-version = "0.4.0"
+version = "0.5.0"
 description = "Enterprise RAG knowledge base backend"
 requires-python = ">=3.12,<3.13"
 dependencies = [

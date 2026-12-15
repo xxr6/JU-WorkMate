@@ -9,6 +9,7 @@ from uuid import uuid4
 import sqlalchemy as sa
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
+from sqlalchemy.dialects.postgresql import insert
 
 from app.core.config import PROJECT_ROOT, ConfigurationError, load_settings
 from app.infrastructure import tables as t
@@ -59,6 +60,9 @@ async def setup(allow_plaintext=False):
         async with admin.engine.begin() as connection:
             await connection.execute(sa.schema.CreateSchema("jwm_local", if_not_exists=True))
             await connection.run_sync(alembic_upgrade)
+            await connection.execute(
+                insert(t.permissions).values(code="audit.evidence.read").on_conflict_do_nothing()
+            )
         if runtime_file.exists():
             runtime = load_settings(runtime_file)
         else:
@@ -126,6 +130,25 @@ async def setup(allow_plaintext=False):
             )
             tenant_id = created["tenant_id"]
         async with admin.transaction(tenant_id) as session:
+            admin_role = await session.scalar(
+                sa.select(t.roles.c.id).where(
+                    t.roles.c.code == "tenant-admin", t.roles.c.system_managed.is_(True)
+                )
+            )
+            existing_permission = await session.scalar(
+                sa.select(t.role_permissions.c.id).where(
+                    t.role_permissions.c.role_id == admin_role,
+                    t.role_permissions.c.permission_code == "audit.evidence.read",
+                )
+            )
+            if admin_role and existing_permission is None:
+                await session.execute(
+                    t.role_permissions.insert().values(
+                        tenant_id=tenant_id,
+                        role_id=admin_role,
+                        permission_code="audit.evidence.read",
+                    )
+                )
             admin_member = await session.scalar(
                 sa.select(t.members.c.id)
                 .select_from(t.members.join(t.users, t.members.c.user_id == t.users.c.id))

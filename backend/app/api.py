@@ -1,5 +1,6 @@
 """P2 HTTP surface. Authentication precedes tenant-scoped queries."""
 
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -103,7 +104,25 @@ async def me(ctx: Context):
     epoch = await session.scalar(
         sa.select(t.tenants.c.policy_epoch).where(t.tenants.c.id == principal.tenant_id)
     )
+    tenant = (
+        (
+            await session.execute(
+                sa.select(t.tenants.c.name, t.tenants.c.region).where(
+                    t.tenants.c.id == principal.tenant_id
+                )
+            )
+        )
+        .mappings()
+        .one()
+    )
+    login_name = await session.scalar(
+        sa.select(t.users.c.login_name).where(t.users.c.id == principal.user_id)
+    )
     return {
+        "login_name": login_name,
+        "tenant_name": tenant["name"],
+        "region": tenant["region"],
+        "allowed_regions": principal.allowed_regions,
         "user_id": principal.user_id,
         "member_id": principal.member_id,
         "tenant_id": principal.tenant_id,
@@ -683,13 +702,48 @@ async def version_access(
 
 @router.get("/audit/events", tags=["audit"])
 async def audit_events(
-    ctx: Context, limit: int = Query(50, ge=1, le=200), after: UUID | None = None
+    ctx: Context,
+    limit: int = Query(50, ge=1, le=200),
+    after: UUID | None = None,
+    action: str | None = Query(None, max_length=100),
+    actor_id: UUID | None = None,
+    trace_id: str | None = Query(None, max_length=200),
+    since: datetime | None = None,
+    until: datetime | None = None,
 ):
     session, principal = ctx
     await require(session, principal, "audit.read")
     query = sa.select(t.audit_events)
+    for value, column in (
+        (action, t.audit_events.c.action),
+        (actor_id, t.audit_events.c.actor_id),
+        (trace_id, t.audit_events.c.trace_id),
+    ):
+        if value is not None:
+            query = query.where(column == value)
+    for value, lower in ((since, True), (until, False)):
+        if value is not None:
+            if value.utcoffset() is None:
+                raise SecurityError("TIMEZONE_REQUIRED", 422)
+            query = query.where(
+                t.audit_events.c.created_at >= value
+                if lower
+                else t.audit_events.c.created_at < value
+            )
     if after:
-        query = query.where(t.audit_events.c.id > after)
+        cursor = await org.get_row(session, t.audit_events, after)
+        query = query.where(
+            sa.tuple_(t.audit_events.c.created_at, t.audit_events.c.id)
+            < sa.tuple_(cursor["created_at"], cursor["id"])
+        )
     return (
-        (await session.execute(query.order_by(t.audit_events.c.id).limit(limit))).mappings().all()
+        (
+            await session.execute(
+                query.order_by(
+                    t.audit_events.c.created_at.desc(), t.audit_events.c.id.desc()
+                ).limit(limit)
+            )
+        )
+        .mappings()
+        .all()
     )

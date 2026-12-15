@@ -208,6 +208,10 @@ async def list_documents(
             v.c.review_status,
             v.c.index_status,
             v.c.error_code,
+            v.c.classification,
+            v.c.visibility,
+            v.c.effective_from,
+            v.c.effective_until,
         )
         .select_from(
             d.join(v, sa.and_(v.c.document_id == d.c.id, v.c.id == display_version)).join(
@@ -260,6 +264,7 @@ async def versions(document_id: UUID, ctx: Context, limit: int = Query(50, ge=1,
         "effective_until",
         "classification",
         "visibility",
+        "external_processing_allowed",
     )
     return [{key: row[key] for key in allowed} for row in rows]
 

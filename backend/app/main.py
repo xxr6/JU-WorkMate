@@ -21,6 +21,7 @@ from app.core.upload_limit import UploadLimit
 from app.infrastructure.database import Database
 from app.infrastructure.storage import ObjectStore
 from app.modules.audit.service import record
+from app.modules.console.routes import router as console_router
 from app.modules.knowledge.routes import router as documents_router
 from app.modules.retrieval.routes import router as retrieval_router
 
@@ -68,7 +69,7 @@ def create_app(
 
     app = FastAPI(
         title="JWM Knowledge Base API",
-        version="0.4.0",
+        version="0.5.0",
         lifespan=lifespan,
         docs_url=None if config.is_production else "/docs",
         redoc_url=None,
@@ -82,6 +83,7 @@ def create_app(
     app.include_router(router)
     app.include_router(documents_router)
     app.include_router(retrieval_router)
+    app.include_router(console_router)
     app.state.rag_gateway = rag_gateway
     app.state.rag_vectors = rag_vectors
     app.add_middleware(UploadLimit, max_bytes=config.upload_max_bytes)
