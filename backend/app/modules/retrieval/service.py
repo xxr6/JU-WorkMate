@@ -75,6 +75,12 @@ def reciprocal_rank(lists):
     return sorted(scores, key=lambda key: (-scores[key], str(key)))
 
 
+class HybridCandidates(list):
+    def __init__(self, ids, *, sparse_only=False):
+        super().__init__(ids)
+        self.sparse_only = sparse_only
+
+
 async def vector_candidates(database, settings, principal, query, versions):
     async with database.transaction(principal.tenant_id) as session:
         profile = (
@@ -100,22 +106,25 @@ async def vector_candidates(database, settings, principal, query, versions):
     )
     if not profile or profile["provider_fingerprint"] != fingerprint:
         raise ValueError("SEARCH_PROFILE_MISMATCH")
-    vector = (await run_in_threadpool(embed, settings, [query]))[0]
+    try:
+        vector = (await run_in_threadpool(embed, settings, [query]))[0]
+    except Exception:
+        logger.warning("retrieval.dense_unavailable_using_bm25")
+        vector = None
     index = await run_in_threadpool(VectorIndex, settings)
     try:
-        candidates = []
-        # Bounded batches keep Milvus filter expressions and latency finite.
-        for offset in range(0, min(len(versions), 600), 100):
-            rows = await run_in_threadpool(
-                index.search,
-                vector,
-                principal.tenant_id,
-                versions[offset : offset + 100],
-                settings.search_candidate_limit,
-            )
-            candidates.extend(rows)
-        candidates.sort(key=lambda row: row["score"], reverse=True)
-        return [UUID(row["chunk_id"]) for row in candidates[: settings.search_candidate_limit]]
+        # One bounded scope: RRF scores from separate batches are not globally comparable.
+        if len(versions) > 600:
+            raise ValueError("HYBRID_SCOPE_TOO_LARGE")
+        rows = await run_in_threadpool(
+            index.search,
+            vector,
+            principal.tenant_id,
+            versions,
+            settings.search_candidate_limit,
+            query=query,
+        )
+        return HybridCandidates([UUID(row["chunk_id"]) for row in rows], sparse_only=vector is None)
     finally:
         await run_in_threadpool(index.close)
 
@@ -304,7 +313,7 @@ class RagService:
                     query_hash=self.cipher.digest(payload.query),
                     query_ciphertext=self.cipher.encrypt(payload.query),
                     policy_epoch=epoch,
-                    pipeline_revision="rag-v1",
+                    pipeline_revision="rag-v2-dense-bm25-rrf",
                 )
             )
             await record(
@@ -372,6 +381,7 @@ class RagService:
                 else:
                     lexical = []
             vectors = []
+            lexical_fallback = True
             if (
                 versions
                 and payload.query_classification <= self.settings.embedding_max_classification
@@ -385,14 +395,20 @@ class RagService:
                         payload.query,
                         [v for v, _ in versions],
                     )
+                    lexical_fallback = False
+                    if getattr(vectors, "sparse_only", False):
+                        warnings.append("DENSE_SEARCH_UNAVAILABLE")
                 except Exception:
                     logger.exception(
                         "retrieval.vector_failed", extra={"fields": {"query_run_id": str(run_id)}}
                     )
                     warnings.append("SEMANTIC_SEARCH_UNAVAILABLE")
+                    warnings.append("HYBRID_SEARCH_UNAVAILABLE")
             elif versions:
                 warnings.append("REGION_REQUIRES_SEPARATE_SEARCH")
-            candidate_ids = reciprocal_rank([vectors, [row["id"] for row in lexical]])[
+            if lexical_fallback and versions:
+                warnings.append("KEYWORD_FALLBACK_NOT_BM25")
+            candidate_ids = ([row["id"] for row in lexical] if lexical_fallback else vectors)[
                 : self.settings.search_candidate_limit
             ]
             await stage("authorizing")

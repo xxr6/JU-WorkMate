@@ -15,6 +15,7 @@
 9. [P5 页面、会话安全与端到端验收](docs/09-p5-console.md)
 10. [0.6 业务修复、互联网公司演示与验收](docs/10-business-refinement.md)
 11. [系统运维：资源监控、服务状态与管理入口](docs/11-operations-monitoring.md)
+12. [稠密向量与 BM25 稀疏向量混合检索及迁移](docs/12-dense-bm25-hybrid.md)
 
 本地入口：[知识库控制台](http://127.0.0.1:5173/) · [API 文档](http://127.0.0.1:8000/docs)。账号信息保存在被 Git 忽略的 `runtime/dev-access.json`；请勿提交或公开该文件。
 

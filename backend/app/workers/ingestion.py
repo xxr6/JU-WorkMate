@@ -361,6 +361,7 @@ class IngestionWorker:
                         "version_id": str(version["id"]),
                         "ingestion_run_id": str(run["id"]),
                         "vector": vector,
+                        "text": row["text_body"],
                     }
                     for row, vector in zip(batch, vectors, strict=True)
                 ]

@@ -75,24 +75,59 @@ class VectorIndex:
         )
 
     def ensure(self, dimension):
-        from pymilvus import DataType
+        from pymilvus import DataType, Function, FunctionType
 
         if self.client.has_collection(self.collection):
             description = self.client.describe_collection(self.collection)
             field = next(f for f in description["fields"] if f["name"] == "vector")
             if int(field["params"]["dim"]) != dimension:
                 raise ValueError("COLLECTION_DIMENSION_MISMATCH")
+            fields = {item["name"]: item for item in description["fields"]}
+            if (
+                "sparse" not in fields
+                or int(fields["sparse"]["type"]) != int(DataType.SPARSE_FLOAT_VECTOR)
+                or "text" not in fields
+                or not any(
+                    int(f["type"]) == int(FunctionType.BM25)
+                    and f["input_field_names"] == ["text"]
+                    and f["output_field_names"] == ["sparse"]
+                    for f in description.get("functions", [])
+                )
+            ):
+                raise ValueError("COLLECTION_REQUIRES_HYBRID_REINDEX")
             return
         schema = self.client.create_schema(auto_id=False, enable_dynamic_field=False)
         for name in ("chunk_id", "tenant_id", "version_id", "ingestion_run_id"):
             schema.add_field(name, DataType.VARCHAR, max_length=36, is_primary=name == "chunk_id")
         schema.add_field("vector", DataType.FLOAT_VECTOR, dim=dimension)
+        schema.add_field(
+            "text",
+            DataType.VARCHAR,
+            max_length=65535,
+            enable_analyzer=True,
+            analyzer_params={"tokenizer": "jieba", "filter": ["lowercase"]},
+        )
+        schema.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR)
+        schema.add_function(
+            Function(
+                name="text_bm25",
+                function_type=FunctionType.BM25,
+                input_field_names=["text"],
+                output_field_names=["sparse"],
+            )
+        )
         index = self.client.prepare_index_params()
         index.add_index(
             field_name="vector",
             index_type="HNSW",
             metric_type="COSINE",
             params={"M": 16, "efConstruction": 128},
+        )
+        index.add_index(
+            field_name="sparse",
+            index_type="SPARSE_INVERTED_INDEX",
+            metric_type="BM25",
+            params={"inverted_index_algo": "DAAT_MAXSCORE", "bm25_k1": 1.2, "bm25_b": 0.75},
         )
         self.client.create_collection(
             self.collection, schema=schema, index_params=index, consistency_level="Strong"
@@ -114,22 +149,48 @@ class VectorIndex:
     def close(self):
         self.client.close()
 
-    def search(self, vector, tenant_id, version_ids, limit=80):
+    def search(self, vector, tenant_id, version_ids, limit=80, *, query):
         # Values are UUIDs resolved by the server, never arbitrary client filter strings.
         import json
         from uuid import UUID
 
+        from pymilvus import AnnSearchRequest, RRFRanker
+
         tenant = str(UUID(str(tenant_id)))
         versions = [str(UUID(str(value))) for value in version_ids]
+        if not versions:
+            return []
+        if len(versions) > 600 or not query.strip():
+            raise ValueError("INVALID_HYBRID_SEARCH_SCOPE")
         expression = f'tenant_id == "{tenant}" and version_id in {json.dumps(versions)}'
-        results = self.client.search(
+        # Both branches use the exact same server-authorized filter before RRF fusion.
+        requests = []
+        if vector is not None:
+            requests.append(
+                AnnSearchRequest(
+                    data=[vector],
+                    anns_field="vector",
+                    expr=expression,
+                    param={"metric_type": "COSINE", "params": {"ef": max(128, limit)}},
+                    limit=limit,
+                )
+            )
+        requests.append(
+            AnnSearchRequest(
+                data=[query],
+                anns_field="sparse",
+                expr=expression,
+                param={"metric_type": "BM25", "params": {}},
+                limit=limit,
+            )
+        )
+        results = self.client.hybrid_search(
             self.collection,
-            [vector],
-            filter=expression,
+            requests,
+            ranker=RRFRanker(k=60),
             limit=limit,
             output_fields=["chunk_id"],
             consistency_level="Strong",
-            search_params={"metric_type": "COSINE", "params": {"ef": max(128, limit)}},
             timeout=20,
         )
         rows = []

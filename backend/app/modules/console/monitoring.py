@@ -131,9 +131,14 @@ class Monitor:
                 collections = index.client.list_collections(timeout=2)
                 if s.milvus_collection not in collections:
                     raise ValueError("COLLECTION_UNAVAILABLE")
+                description = index.client.describe_collection(s.milvus_collection, timeout=2)
+                if not {"vector", "sparse", "text"}.issubset(
+                    {field["name"] for field in description["fields"]}
+                ):
+                    raise ValueError("HYBRID_COLLECTION_UNAVAILABLE")
             finally:
                 index.close()
-            return "向量集合可访问（已验证数据库和凭据）"
+            return "稠密向量 + BM25 稀疏向量集合可访问（已验证数据库和凭据）"
         if key == "embedding":
             endpoint = urlsplit(embedding_endpoint(s))
             path = endpoint.path.rsplit("/", 1)[0] + "/models"

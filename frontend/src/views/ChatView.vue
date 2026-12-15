@@ -29,6 +29,9 @@ const stages: Record<string, string> = {
 const warnings: Record<string, string> = {
   EXTERNAL_PROCESSING_NOT_ALLOWED: "当前策略禁止外部模型处理，已返回本地摘录。",
   SEMANTIC_SEARCH_UNAVAILABLE: "语义检索暂不可用，已使用关键词候选。",
+  HYBRID_SEARCH_UNAVAILABLE: "稠密向量与 BM25 混合检索暂不可用。",
+  DENSE_SEARCH_UNAVAILABLE: "稠密向量服务暂不可用，已使用 BM25 稀疏向量检索。",
+  KEYWORD_FALLBACK_NOT_BM25: "当前降级为数据库关键词匹配，未使用 BM25。",
   REGION_REQUIRES_SEPARATE_SEARCH:
     "不同数据区域需分别检索，当前仅返回允许在本区域处理的候选。",
   RERANK_UNAVAILABLE: "Rerank 不可用，已保留融合排序。",

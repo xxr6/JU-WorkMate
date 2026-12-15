@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     embedding_region: str = "cn"
     embedding_max_classification: int = Field(default=3, ge=0, le=3)
     milvus_collection: str = Field(
-        default="jwm_chunks_v1", pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,100}$"
+        default="jwm_chunks_hybrid_v2", pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,99}$"
     )
     deepseek_base_url: str | None = None
     deepseek_model: str | None = None

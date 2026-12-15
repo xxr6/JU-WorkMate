@@ -48,6 +48,7 @@ class MemoryIndex:
         assert dimension == 3
 
     def upsert(self, rows):
+        assert all(row["text"] and "sparse" not in row for row in rows)
         self.rows.update({row["chunk_id"]: row for row in rows})
 
     def close(self):
