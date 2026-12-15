@@ -39,6 +39,13 @@ node_modules/
 # 日志
 # ============================================================
 *.log
+logs/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.tox/
+.nox/
 
 # ============================================================
 # 运行时生成的产物（上传文件、索引库、浏览器调试缓存）
@@ -46,6 +53,13 @@ node_modules/
 .playwright-cli/
 **/data/uploads/
 **/data/library.json
+runtime/
+tmp/
+backups/
+*.dump
+*.sql.gz
+frontend/coverage/
+*.tsbuildinfo
 
 # ============================================================
 # AI 助手本地数据（会话、记忆、缓存）
