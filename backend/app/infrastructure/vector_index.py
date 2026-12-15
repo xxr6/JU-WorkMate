@@ -113,3 +113,29 @@ class VectorIndex:
 
     def close(self):
         self.client.close()
+
+    def search(self, vector, tenant_id, version_ids, limit=80):
+        # Values are UUIDs resolved by the server, never arbitrary client filter strings.
+        import json
+        from uuid import UUID
+
+        tenant = str(UUID(str(tenant_id)))
+        versions = [str(UUID(str(value))) for value in version_ids]
+        expression = f'tenant_id == "{tenant}" and version_id in {json.dumps(versions)}'
+        results = self.client.search(
+            self.collection,
+            [vector],
+            filter=expression,
+            limit=limit,
+            output_fields=["chunk_id"],
+            consistency_level="Strong",
+            search_params={"metric_type": "COSINE", "params": {"ef": max(128, limit)}},
+            timeout=20,
+        )
+        rows = []
+        for row in results[0]:
+            key = row.get("id") or row.get("chunk_id") or row.get("entity", {}).get("chunk_id")
+            if key is None:
+                raise ValueError("VECTOR_PRIMARY_KEY_MISSING")
+            rows.append({"chunk_id": key, "score": row["distance"]})
+        return rows

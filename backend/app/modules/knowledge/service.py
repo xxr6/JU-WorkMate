@@ -196,7 +196,14 @@ async def create_upload(
     access = {
         key: value
         for key, value in metadata.model_dump().items()
-        if key in {"classification", "visibility", "effective_from", "effective_until"}
+        if key
+        in {
+            "classification",
+            "visibility",
+            "effective_from",
+            "effective_until",
+            "external_processing_allowed",
+        }
     }
     await session.execute(
         t.versions.insert().values(

@@ -8,6 +8,7 @@ from app.modules.organization.schemas import Input
 
 
 class UploadMetadata(Input):
+    external_processing_allowed: bool = False
     title: str = Field(min_length=1, max_length=300)
     owning_company_id: UUID
     owning_department_id: UUID | None = None

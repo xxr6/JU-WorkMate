@@ -485,6 +485,109 @@ scheduled_publications = tenant_table(
     column("error_code", sa.String(80)),
     sa.UniqueConstraint("tenant_id", "version_id"),
 )
+versions.append_column(
+    column("external_processing_allowed", sa.Boolean, nullable=False, server_default=sa.false())
+)
+
+
+def model_policy(name, *extra):
+    return tenant_table(
+        name,
+        *extra,
+        column("enabled", sa.Boolean, nullable=False, server_default=sa.false()),
+        column("providers", ARRAY(sa.Text), nullable=False),
+        column("regions", ARRAY(sa.Text), nullable=False),
+        column("max_classification", sa.SmallInteger, nullable=False, server_default="0"),
+        sa.CheckConstraint("max_classification BETWEEN 0 AND 3", name="classification"),
+    )
+
+
+tenant_model_policies = model_policy("tenant_model_policies", sa.UniqueConstraint("tenant_id"))
+company_model_policies = model_policy(
+    "company_model_policies",
+    column("company_id", UUID, nullable=False),
+    reference("company_id", "companies"),
+    sa.UniqueConstraint("tenant_id", "company_id"),
+)
+conversations = tenant_table(
+    "conversations",
+    column("owner_member_id", UUID, nullable=False),
+    reference("owner_member_id", "tenant_members"),
+    column("title", sa.String(200), nullable=False),
+    column("deleted_at", sa.DateTime(timezone=True)),
+)
+query_runs = tenant_table(
+    "query_runs",
+    column("actor_id", UUID, nullable=False),
+    reference("actor_id", "tenant_members"),
+    column("conversation_id", UUID),
+    reference("conversation_id", "conversations"),
+    column("trace_id", sa.String(32)),
+    column("query_hash", sa.String(64), nullable=False),
+    column("query_ciphertext", sa.LargeBinary, nullable=False),
+    column("policy_epoch", sa.BigInteger, nullable=False),
+    column("pipeline_revision", sa.String(32), nullable=False),
+    column("status", sa.String(32), nullable=False, server_default="RUNNING"),
+    column("error_code", sa.String(80)),
+    column("finished_at", sa.DateTime(timezone=True)),
+)
+retrieval_hits = tenant_table(
+    "retrieval_hits",
+    column("query_run_id", UUID, nullable=False),
+    reference("query_run_id", "query_runs"),
+    column("chunk_id", UUID, nullable=False),
+    reference("chunk_id", "chunks"),
+    column("version_id", UUID, nullable=False),
+    reference("version_id", "document_versions"),
+    column("ingestion_run_id", UUID, nullable=False),
+    reference("ingestion_run_id", "ingestion_runs"),
+    column("stage", sa.String(32), nullable=False),
+    column("rank", sa.Integer, nullable=False),
+    column("score", sa.Float),
+    column("authorized", sa.Boolean, nullable=False),
+    column("content_sha256", sa.String(64)),
+    column("policy_revision", sa.BigInteger),
+)
+model_calls = tenant_table(
+    "model_calls",
+    column("query_run_id", UUID, nullable=False),
+    reference("query_run_id", "query_runs"),
+    column("provider", sa.String(32), nullable=False),
+    column("model", sa.String(200)),
+    column("input_digest", sa.String(64), nullable=False),
+    column("output_digest", sa.String(64)),
+    column("request_id", sa.String(200)),
+    column("latency_ms", sa.Integer),
+    column("usage", JSONB, nullable=False, server_default="{}"),
+    column("status", sa.String(32), nullable=False),
+    column("snapshot_ciphertext", sa.LargeBinary),
+)
+messages = tenant_table(
+    "messages",
+    column("conversation_id", UUID, nullable=False),
+    reference("conversation_id", "conversations"),
+    column("query_run_id", UUID, nullable=False),
+    reference("query_run_id", "query_runs"),
+    column("role", sa.String(16), nullable=False),
+    column("content_ciphertext", sa.LargeBinary, nullable=False),
+    column("status", sa.String(32), nullable=False),
+)
+answer_citations = tenant_table(
+    "answer_citations",
+    column("message_id", UUID, nullable=False),
+    reference("message_id", "messages"),
+    column("query_run_id", UUID, nullable=False),
+    reference("query_run_id", "query_runs"),
+    column("chunk_id", UUID, nullable=False),
+    reference("chunk_id", "chunks"),
+    column("version_id", UUID, nullable=False),
+    reference("version_id", "document_versions"),
+    column("ingestion_run_id", UUID, nullable=False),
+    reference("ingestion_run_id", "ingestion_runs"),
+    column("content_sha256", sa.String(64), nullable=False),
+    column("locator_snapshot", JSONB, nullable=False),
+    column("label", sa.String(16), nullable=False),
+)
 TENANT_TABLES = [table for table in metadata.sorted_tables if "tenant_id" in table.c]
 for table in TENANT_TABLES:
     sa.Index(f"ix_{table.name}_tenant", table.c.tenant_id)
@@ -492,6 +595,7 @@ sa.Index("ix_assignments_member", assignments.c.tenant_id, assignments.c.member_
 sa.Index("ix_audit_time", audit_events.c.tenant_id, audit_events.c.created_at)
 
 MANAGEMENT_PERMISSIONS = {
+    "audit.evidence.read",
     "organization.read",
     "organization.manage",
     "member.manage",

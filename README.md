@@ -1,6 +1,6 @@
 # 企业 RAG 知识库
 
-当前阶段：P3 文档工作流与异步入库，版本 0.3.0。已启动本地 Vue 控制台、热重载后端和独立 Worker；专用开发 schema 中保留演示文档，尚未部署生产环境。
+当前阶段：P4 受权检索问答，版本 0.4.0。已启动本地 Vue 控制台、热重载后端和独立 Worker；专用开发 schema 中保留演示文档，尚未部署生产环境。
 
 按软件工程顺序阅读：
 
@@ -11,6 +11,7 @@
 5. [P1 安装、启动、配置和日志手册](docs/05-p1-foundation.md)
 6. [P2 迁移、身份组织与权限运行手册](docs/06-p2-identity-authorization.md)
 7. [P3 启动、文档、审核发布与异步入库手册](docs/07-p3-documents-ingestion.md)
+8. [P4 受权检索、问答与证据审计](docs/08-p4-retrieval.md)
 
 本地入口：[知识库控制台](http://127.0.0.1:5173/) · [API 文档](http://127.0.0.1:8000/docs)。账号信息保存在被 Git 忽略的 `runtime/dev-access.json`；请勿提交或公开该文件。
 

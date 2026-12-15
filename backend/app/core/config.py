@@ -84,6 +84,12 @@ class Settings(BaseSettings):
     dashscope_api_key: SecretStr | None = None
     rerank_model: str | None = None
     external_processing_enabled: bool = False
+    audit_encryption_key: SecretStr | None = None
+    search_candidate_limit: int = Field(default=80, ge=10, le=300)
+    search_context_limit: int = Field(default=8, ge=1, le=12)
+    rag_model_timeout: int = Field(default=45, ge=5, le=120)
+    rag_max_answer_tokens: int = Field(default=1600, ge=100, le=4000)
+    rerank_api_url: str | None = None
     jwt_secret: SecretStr = Field(min_length=32)
     jwt_issuer: str = "jwm"
     jwt_audience: str = "jwm-api"

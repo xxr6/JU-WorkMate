@@ -667,6 +667,7 @@ async def version_access(
         .values(
             classification=payload.classification,
             visibility=payload.visibility,
+            external_processing_allowed=payload.external_processing_allowed,
             include_descendants=payload.include_descendants,
             abac_rules=payload.abac_rules.model_dump(mode="json"),
             updated_at=await tenant_now(session),

@@ -22,12 +22,18 @@ from app.infrastructure.database import Database
 from app.infrastructure.storage import ObjectStore
 from app.modules.audit.service import record
 from app.modules.knowledge.routes import router as documents_router
+from app.modules.retrieval.routes import router as retrieval_router
 
 logger = logging.getLogger("jwm.api")
 
 
 def create_app(
-    settings: Settings | None = None, *, database: Database | None = None, object_store=None
+    settings: Settings | None = None,
+    *,
+    database: Database | None = None,
+    object_store=None,
+    rag_gateway=None,
+    rag_vectors=None,
 ) -> FastAPI:
     config = (
         settings
@@ -62,7 +68,7 @@ def create_app(
 
     app = FastAPI(
         title="JWM Knowledge Base API",
-        version="0.3.0",
+        version="0.4.0",
         lifespan=lifespan,
         docs_url=None if config.is_production else "/docs",
         redoc_url=None,
@@ -75,6 +81,9 @@ def create_app(
     app.state.object_store = None
     app.include_router(router)
     app.include_router(documents_router)
+    app.include_router(retrieval_router)
+    app.state.rag_gateway = rag_gateway
+    app.state.rag_vectors = rag_vectors
     app.add_middleware(UploadLimit, max_bytes=config.upload_max_bytes)
 
     @app.exception_handler(SecurityError)

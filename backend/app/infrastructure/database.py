@@ -95,13 +95,13 @@ class Database:
                     "tables": [x.name for x in TENANT_TABLES],
                 },
             )
-            if privileged or owns or revision != "0003_p3" or safe_tables != len(TENANT_TABLES):
+            if privileged or owns or revision != "0004_p4" or safe_tables != len(TENANT_TABLES):
                 reasons = [
                     name
                     for name, invalid in (
                         ("PRIVILEGED_ROLE", privileged),
                         ("OWNERSHIP", owns),
-                        ("MIGRATION_REVISION", revision != "0003_p3"),
+                        ("MIGRATION_REVISION", revision != "0004_p4"),
                         ("RLS_TABLES", safe_tables != len(TENANT_TABLES)),
                     )
                     if invalid

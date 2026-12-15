@@ -154,6 +154,7 @@ class Check(Input):
 
 
 class VersionAccess(Input):
+    external_processing_allowed: bool = False
     classification: int = Field(ge=0, le=3)
     visibility: Literal["TENANT", "COMPANY", "DEPARTMENT", "TARGETED", "PRIVATE"]
     include_descendants: bool = False

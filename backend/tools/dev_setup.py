@@ -7,6 +7,7 @@ import secrets
 from uuid import uuid4
 
 import sqlalchemy as sa
+from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
 from app.core.config import PROJECT_ROOT, ConfigurationError, load_settings
@@ -91,6 +92,14 @@ async def setup(allow_plaintext=False):
                     value = str(value)
                 lines.append(key.upper() + "=" + json.dumps(value))
             runtime_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if runtime.audit_encryption_key is None:
+            runtime.audit_encryption_key = SecretStr(Fernet.generate_key().decode())
+            with runtime_file.open("a", encoding="utf-8") as file:
+                file.write(
+                    "AUDIT_ENCRYPTION_KEY="
+                    + json.dumps(runtime.audit_encryption_key.get_secret_value())
+                    + "\n"
+                )
         async with admin.engine.begin() as connection:
             role = connection.dialect.identifier_preparer.quote(runtime.postgres_user)
             await connection.execute(
