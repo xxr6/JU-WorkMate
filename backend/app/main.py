@@ -69,7 +69,7 @@ def create_app(
 
     app = FastAPI(
         title="JWM Knowledge Base API",
-        version="0.5.0",
+        version="0.6.0",
         lifespan=lifespan,
         docs_url=None if config.is_production else "/docs",
         redoc_url=None,
@@ -190,6 +190,7 @@ def create_app(
             content={
                 "code": "VALIDATION_ERROR",
                 "message": "请求参数不合法",
+                "fields": [".".join(str(part) for part in error["loc"]) for error in exc.errors()],
                 "trace_id": trace_id_var.get(),
             },
         )

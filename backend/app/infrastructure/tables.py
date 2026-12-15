@@ -63,6 +63,7 @@ members = tenant_table(
     "tenant_members",
     sa.Column("user_id", UUID, sa.ForeignKey("users.id"), nullable=False),
     column("status", sa.String(16), nullable=False, server_default="ACTIVE"),
+    column("deleted_at", sa.DateTime(timezone=True)),
     column("clearance_level", sa.SmallInteger, nullable=False, server_default="0"),
     column("allowed_regions", ARRAY(sa.Text), nullable=False),
     sa.UniqueConstraint("tenant_id", "user_id"),
@@ -164,6 +165,11 @@ knowledge_bases = tenant_table(
     column("region", sa.String(64), nullable=False),
     column("classification_floor", sa.SmallInteger, nullable=False, server_default="0"),
     column("status", sa.String(16), nullable=False, server_default="ACTIVE"),
+    column("visibility", sa.String(16), nullable=False, server_default="LEGACY"),
+    column("access_department_id", UUID),
+    reference("access_department_id", "departments"),
+    column("include_descendants", sa.Boolean, nullable=False, server_default=sa.false()),
+    column("deleted_at", sa.DateTime(timezone=True)),
     reference("company_id", "companies"),
     reference("owner_member_id", "tenant_members"),
     sa.CheckConstraint("classification_floor BETWEEN 0 AND 3", name="classification"),
@@ -244,6 +250,8 @@ versions = tenant_table(
     column("version_no", sa.Integer, nullable=False),
     column("classification", sa.SmallInteger, nullable=False),
     column("visibility", sa.String(16), nullable=False),
+    column("access_department_id", UUID),
+    reference("access_department_id", "departments"),
     column("include_descendants", sa.Boolean, nullable=False, server_default=sa.false()),
     column("effective_from", sa.DateTime(timezone=True)),
     column("effective_until", sa.DateTime(timezone=True)),
@@ -595,6 +603,7 @@ sa.Index("ix_assignments_member", assignments.c.tenant_id, assignments.c.member_
 sa.Index("ix_audit_time", audit_events.c.tenant_id, audit_events.c.created_at)
 
 MANAGEMENT_PERMISSIONS = {
+    "system.manage",
     "audit.evidence.read",
     "organization.read",
     "organization.manage",

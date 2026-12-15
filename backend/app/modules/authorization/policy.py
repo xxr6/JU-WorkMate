@@ -30,9 +30,9 @@ def subtree(table, ancestor, descendant, include):
         sa.and_(
             include,
             sa.exists(
-                sa.select(1).where(
-                    table.c.ancestor_id == ancestor, table.c.descendant_id == descendant
-                )
+                sa.select(1)
+                .where(table.c.ancestor_id == ancestor, table.c.descendant_id == descendant)
+                .correlate_except(table)
             ),
         ),
     )
@@ -81,6 +81,7 @@ def rbac(principal, action, resource=ResourceScope()):
             rp.c.permission_code == action,
             scope_matches(b, resource),
         )
+        .correlate_except(b, rp)
     )
 
 
@@ -88,13 +89,15 @@ def active_assignment(principal, *conditions):
     a = t.assignments
     now = sa.func.clock_timestamp()
     return sa.exists(
-        sa.select(1).where(
+        sa.select(1)
+        .where(
             a.c.tenant_id == principal.tenant_id,
             a.c.member_id == principal.member_id,
             sa.or_(a.c.starts_at.is_(None), a.c.starts_at <= now),
             sa.or_(a.c.ends_at.is_(None), a.c.ends_at > now),
             *conditions,
         )
+        .correlate_except(a)
     )
 
 
@@ -124,12 +127,14 @@ def subject_matches(grant, principal, resource):
         if resource.company_id is not None
         else sa.false(),
         sa.exists(
-            sa.select(1).where(
+            sa.select(1)
+            .where(
                 bindings.c.tenant_id == principal.tenant_id,
                 bindings.c.member_id == principal.member_id,
                 bindings.c.role_id == grant.c.role_id,
                 scope_matches(bindings, resource),
             )
+            .correlate_except(bindings)
         ),
     )
 
@@ -137,13 +142,15 @@ def subject_matches(grant, principal, resource):
 def grant_exists(table, resource_id_column, resource_id, principal, action, effect, resource):
     grant = table.alias()
     return sa.exists(
-        sa.select(1).where(
+        sa.select(1)
+        .where(
             grant.c.tenant_id == principal.tenant_id,
             grant.c[resource_id_column] == resource_id,
             grant.c.action == action,
             grant.c.effect == effect,
             subject_matches(grant, principal, resource),
         )
+        .correlate_except(grant)
     )
 
 
@@ -153,9 +160,29 @@ def kb_gate(principal, action="kb.read"):
     return sa.and_(
         kb.c.tenant_id == principal.tenant_id,
         kb.c.status == "ACTIVE",
+        kb.c.deleted_at.is_(None),
         kb.c.region.in_(principal.allowed_regions),
         kb.c.classification_floor <= principal.clearance_level,
-        grant_exists(t.kb_grants, "kb_id", kb.c.id, principal, action, "ALLOW", scope),
+        sa.or_(
+            grant_exists(t.kb_grants, "kb_id", kb.c.id, principal, action, "ALLOW", scope),
+            kb.c.visibility == "TENANT",
+            sa.and_(
+                kb.c.visibility == "COMPANY",
+                active_assignment(principal, t.assignments.c.company_id == kb.c.company_id),
+            ),
+            sa.and_(
+                kb.c.visibility == "DEPARTMENT",
+                active_assignment(
+                    principal,
+                    subtree(
+                        t.department_closure,
+                        kb.c.access_department_id,
+                        t.assignments.c.department_id,
+                        kb.c.include_descendants,
+                    ),
+                ),
+            ),
+        ),
         ~grant_exists(t.kb_grants, "kb_id", kb.c.id, principal, action, "DENY", scope),
     )
 
@@ -185,7 +212,7 @@ def document_predicate(principal, action="document.read", *, unpublished=False, 
                 principal,
                 subtree(
                     t.department_closure,
-                    d.c.owning_department_id,
+                    sa.func.coalesce(v.c.access_department_id, d.c.owning_department_id),
                     a.c.department_id,
                     v.c.include_descendants,
                 ),

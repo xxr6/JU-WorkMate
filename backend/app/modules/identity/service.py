@@ -42,7 +42,7 @@ async def active_member(session, tenant_id, *, member_id=None, user_id=None):
                 t.tenants, t.tenants.c.id == t.members.c.tenant_id
             )
         )
-        .where(t.members.c.tenant_id == tenant_id)
+        .where(t.members.c.tenant_id == tenant_id, t.members.c.deleted_at.is_(None))
     )
     query = (
         query.where(t.members.c.id == member_id)

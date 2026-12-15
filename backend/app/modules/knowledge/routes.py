@@ -118,6 +118,8 @@ async def upload_version(
             owning_department_id=document["owning_department_id"],
             classification=latest["classification"],
             visibility=latest["visibility"],
+            access_department_id=latest["access_department_id"],
+            include_descendants=latest["include_descendants"],
             effective_from=latest["effective_from"],
             effective_until=latest["effective_until"],
         )
@@ -265,6 +267,8 @@ async def versions(document_id: UUID, ctx: Context, limit: int = Query(50, ge=1,
         "classification",
         "visibility",
         "external_processing_allowed",
+        "access_department_id",
+        "include_descendants",
     )
     return [{key: row[key] for key in allowed} for row in rows]
 
@@ -438,6 +442,13 @@ async def source_access(session, principal, version, document):
     ).first()
     if normal:
         return True
+    history = (await session.execute(document_query(principal, "document.history.read")
+               .where(t.versions.c.id == version_id))).first()
+    if history and version["review_status"] == "APPROVED":
+        allowed = (await session.execute(document_query(principal, "document.download",
+                    unpublished=True).where(t.versions.c.id == version_id))).first()
+        if allowed:
+            return False
     owner = document["owner_member_id"] == principal.member_id
     if owner:
         await svc.version_resource(session, principal, version_id, "document.upload", owner=True)

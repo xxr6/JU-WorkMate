@@ -48,15 +48,37 @@ class Move(Input):
 
 class Member(Input):
     login_name: str = Field(pattern=r"^[a-z0-9_.@-]{3,128}$")
-    password: SecretStr = Field(min_length=12, max_length=1024)
-    clearance_level: int = Field(default=0, ge=0, le=3)
+    password: SecretStr = Field(min_length=6, max_length=1024)
+    clearance_level: int = Field(default=1, ge=0, le=3)
     allowed_regions: list[str] = Field(min_length=1, max_length=100)
+    company_id: UUID | None = None
+    department_id: UUID | None = None
+    position_id: UUID | None = None
+    role_ids: list[UUID] | None = Field(default=None, max_length=30)
+
+    @model_validator(mode="after")
+    def organization(self):
+        if bool(self.company_id) != bool(self.department_id) or (
+            self.position_id and not self.department_id
+        ):
+            raise ValueError("Company and department are required together")
+        return self
 
 
 class MemberUpdate(Input):
     status: Literal["ACTIVE", "DISABLED"]
     clearance_level: int = Field(ge=0, le=3)
     allowed_regions: list[str] = Field(min_length=1, max_length=100)
+    company_id: UUID | None = None
+    department_id: UUID | None = None
+    position_id: UUID | None = None
+    role_ids: list[UUID] | None = Field(default=None, max_length=30)
+
+    @model_validator(mode="after")
+    def organization(self):
+        if bool(self.company_id) != bool(self.department_id):
+            raise ValueError("Company and department are required together")
+        return self
 
 
 class Assignment(Input):
@@ -117,6 +139,15 @@ class KnowledgeBase(Input):
     name: str = Field(min_length=1, max_length=200)
     region: str = Field(min_length=1, max_length=64)
     classification_floor: int = Field(default=0, ge=0, le=3)
+    visibility: Literal["LEGACY", "TENANT", "COMPANY", "DEPARTMENT"] = "LEGACY"
+    access_department_id: UUID | None = None
+    include_descendants: bool = False
+
+    @model_validator(mode="after")
+    def department(self):
+        if (self.visibility == "DEPARTMENT") != bool(self.access_department_id):
+            raise ValueError("Select exactly one target department for department sharing")
+        return self
 
 
 class Grant(Input):
@@ -154,6 +185,7 @@ class Check(Input):
 
 
 class VersionAccess(Input):
+    access_department_id: UUID | None = None
     external_processing_allowed: bool = False
     classification: int = Field(ge=0, le=3)
     visibility: Literal["TENANT", "COMPANY", "DEPARTMENT", "TARGETED", "PRIVATE"]

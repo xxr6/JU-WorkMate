@@ -1,5 +1,6 @@
 import hashlib
 import json
+import unicodedata
 from datetime import timedelta
 from uuid import uuid4
 
@@ -147,6 +148,10 @@ async def kb_for_upload(session, principal, kb_id, metadata):
         department = await get_row(session, t.departments, metadata.owning_department_id)
         if department["company_id"] != company["id"]:
             raise SecurityError("INVALID_DEPARTMENT", 409)
+    if metadata.access_department_id:
+        target = await get_row(session, t.departments, metadata.access_department_id)
+        if target["company_id"] != metadata.owning_company_id:
+            raise SecurityError("INVALID_DEPARTMENT", 422)
     return kb
 
 
@@ -155,6 +160,30 @@ async def create_upload(
 ):
     kb = await kb_for_upload(session, principal, kb_id, metadata)
     version_id = uuid4()
+    # Serialize duplicate detection for this owner's library; no other owner's identity is exposed.
+    if document_id is None:
+        await session.execute(
+            sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+            {"key": f"upload:{principal.tenant_id}:{kb_id}:{principal.member_id}"},
+        )
+        normalized = unicodedata.normalize("NFKC", filename).lower()
+        document_id = await session.scalar(
+            sa.select(t.documents.c.id)
+            .join(t.versions, t.versions.c.document_id == t.documents.c.id)
+            .where(
+                t.documents.c.kb_id == kb_id,
+                t.documents.c.owner_member_id == principal.member_id,
+                t.documents.c.deleted_at.is_(None),
+                t.documents.c.owning_company_id == metadata.owning_company_id,
+                t.documents.c.owning_department_id == metadata.owning_department_id,
+                sa.or_(
+                    sa.func.lower(t.versions.c.filename) == normalized,
+                    t.versions.c.content_sha256 == sha256(data),
+                ),
+            )
+            .order_by(t.documents.c.created_at, t.documents.c.id)
+            .limit(1)
+        )
     if document_id:
         document = (
             (
@@ -203,6 +232,8 @@ async def create_upload(
             "effective_from",
             "effective_until",
             "external_processing_allowed",
+            "access_department_id",
+            "include_descendants",
         }
     }
     await session.execute(
@@ -238,7 +269,6 @@ async def create_upload(
             .where(t.versions.c.id == version_id)
             .values(
                 abac_rules=previous["abac_rules"],
-                include_descendants=previous["include_descendants"],
             )
         )
         grants = (
@@ -337,6 +367,8 @@ async def frozen_digest(session, version):
             "abac_rules",
         )
     }
+    if version["access_department_id"]:
+        attributes["access_department_id"] = version["access_department_id"]
     return sha256(canonical({"attributes": attributes, "grants": [dict(g) for g in grants]}))
 
 

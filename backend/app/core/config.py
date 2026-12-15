@@ -84,6 +84,7 @@ class Settings(BaseSettings):
     dashscope_api_key: SecretStr | None = None
     rerank_model: str | None = None
     external_processing_enabled: bool = False
+    demo_mode: bool = False
     audit_encryption_key: SecretStr | None = None
     search_candidate_limit: int = Field(default=80, ge=10, le=300)
     search_context_limit: int = Field(default=8, ge=1, le=12)

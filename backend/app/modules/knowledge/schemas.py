@@ -8,6 +8,8 @@ from app.modules.organization.schemas import Input
 
 
 class UploadMetadata(Input):
+    access_department_id: UUID | None = None
+    include_descendants: bool = False
     external_processing_allowed: bool = False
     title: str = Field(min_length=1, max_length=300)
     owning_company_id: UUID
@@ -32,7 +34,11 @@ class UploadMetadata(Input):
             and self.effective_until <= self.effective_from
         ):
             raise ValueError("Invalid effective interval")
-        if self.visibility == "DEPARTMENT" and self.owning_department_id is None:
+        if (
+            self.visibility == "DEPARTMENT"
+            and self.owning_department_id is None
+            and self.access_department_id is None
+        ):
             raise ValueError("Department visibility requires an owning department")
         return self
 

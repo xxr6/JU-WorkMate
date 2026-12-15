@@ -14,6 +14,8 @@ async def get_row(session, table, row_id):
     row = (await session.execute(sa.select(table).where(table.c.id == row_id))).mappings().first()
     if row is None:
         raise SecurityError("NOT_FOUND", 404)
+    if table.name in {"knowledge_bases", "documents", "tenant_members"} and row.get("deleted_at"):
+        raise SecurityError("NOT_FOUND", 404)
     return row
 
 
@@ -52,7 +54,11 @@ async def changed(session, principal, action, resource_type, resource_id):
 
 
 async def rebuild_closure(session, table, closure, tenant_id):
-    nodes = (await session.execute(sa.select(table.c.id, table.c.parent_id))).all()
+    nodes = (
+        await session.execute(
+            sa.select(table.c.id, table.c.parent_id).where(table.c.tenant_id == tenant_id)
+        )
+    ).all()
     parents = dict(nodes)
     rows = []
     for descendant in parents:
@@ -70,7 +76,7 @@ async def rebuild_closure(session, table, closure, tenant_id):
                 }
             )
             ancestor, depth = parents[ancestor], depth + 1
-    await session.execute(closure.delete())
+    await session.execute(closure.delete().where(closure.c.tenant_id == tenant_id))
     if rows:
         await session.execute(closure.insert(), rows)
 
@@ -216,6 +222,15 @@ async def delete_node(session, principal, kind, node_id):
         "organization.manage",
         ResourceScope(row["company_id"]) if kind == "positions" else ResourceScope(),
     )
+    reference_column = {
+        "companies": t.assignments.c.company_id,
+        "departments": t.assignments.c.department_id,
+        "positions": t.assignments.c.position_id,
+    }[kind]
+    if await session.scalar(
+        sa.select(t.assignments.c.id).where(reference_column == node_id).limit(1)
+    ):
+        raise SecurityError("ORGANIZATION_HAS_MEMBERS", 409)
     if kind != "positions":
         children = await session.scalar(
             sa.select(table.c.id).where(table.c.parent_id == node_id).limit(1)

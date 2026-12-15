@@ -99,7 +99,7 @@ async def logout(ctx: Context):
 
 
 @router.get("/me", tags=["identity"])
-async def me(ctx: Context):
+async def me(ctx: Context, request: Request):
     session, principal = ctx
     epoch = await session.scalar(
         sa.select(t.tenants.c.policy_epoch).where(t.tenants.c.id == principal.tenant_id)
@@ -128,6 +128,11 @@ async def me(ctx: Context):
         "tenant_id": principal.tenant_id,
         "clearance_level": principal.clearance_level,
         "revision": epoch,
+        "demo_mode": bool(
+            request.app.state.settings.demo_mode
+            and not request.app.state.settings.is_production
+            and request.app.state.settings.postgres_schema == "jwm_local"
+        ),
     }
 
 
@@ -261,12 +266,38 @@ async def ensure_admin(session):
 async def members(ctx: Context, limit: int = Query(50, ge=1, le=200), after: UUID | None = None):
     session, principal = ctx
     await require(session, principal, "member.manage")
-    query = sa.select(t.members, t.users.c.login_name).select_from(
-        t.members.join(t.users, t.members.c.user_id == t.users.c.id)
+    query = (
+        sa.select(t.members, t.users.c.login_name)
+        .select_from(t.members.join(t.users, t.members.c.user_id == t.users.c.id))
+        .where(t.members.c.deleted_at.is_(None))
     )
     if after:
         query = query.where(t.members.c.id > after)
-    return (await session.execute(query.order_by(t.members.c.id).limit(limit))).mappings().all()
+    rows = (await session.execute(query.order_by(t.members.c.id).limit(limit))).mappings().all()
+    assignments = (
+        (
+            await session.execute(
+                sa.select(t.assignments)
+                .where(t.assignments.c.member_id.in_([row["id"] for row in rows]))
+                .order_by(t.assignments.c.is_primary.desc(), t.assignments.c.created_at)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    primary = {}
+    for assignment in assignments:
+        primary.setdefault(assignment["member_id"], assignment)
+    return [
+        {
+            **row,
+            **{
+                key: primary.get(row["id"], {}).get(key)
+                for key in ("company_id", "department_id", "position_id")
+            },
+        }
+        for row in rows
+    ]
 
 
 def member_attributes(principal, payload):
@@ -276,12 +307,85 @@ def member_attributes(principal, payload):
         raise SecurityError(tenant_id=principal.tenant_id, actor_id=principal.member_id)
 
 
+async def member_access(session, principal, member_id, payload, creating=False):
+    if payload.department_id:
+        await require(
+            session,
+            principal,
+            "organization.manage",
+            ResourceScope(payload.company_id, payload.department_id),
+        )
+        department = await org.get_row(session, t.departments, payload.department_id)
+        if department["company_id"] != payload.company_id:
+            raise SecurityError("INVALID_ASSIGNMENT", 422)
+        if payload.position_id:
+            position = await org.get_row(session, t.positions, payload.position_id)
+            if position["company_id"] != payload.company_id:
+                raise SecurityError("INVALID_ASSIGNMENT", 422)
+        existing = await session.scalar(
+            sa.select(t.assignments.c.id).where(
+                t.assignments.c.member_id == member_id, t.assignments.c.is_primary.is_(True)
+            )
+        )
+        values = dict(
+            company_id=payload.company_id,
+            department_id=payload.department_id,
+            position_id=payload.position_id,
+            is_primary=True,
+        )
+        if existing:
+            await session.execute(
+                t.assignments.update().where(t.assignments.c.id == existing).values(**values)
+            )
+        else:
+            await session.execute(
+                t.assignments.insert().values(
+                    tenant_id=principal.tenant_id, member_id=member_id, **values
+                )
+            )
+    role_ids = payload.role_ids
+    if creating and role_ids is None:
+        role_ids = [
+            await session.scalar(sa.select(t.roles.c.id).where(t.roles.c.code == "employee"))
+        ]
+    if role_ids is not None:
+        await require(session, principal, "role.manage")
+        await session.execute(
+            t.role_bindings.delete().where(
+                t.role_bindings.c.member_id == member_id, t.role_bindings.c.scope_type == "TENANT"
+            )
+        )
+        for role_id in set(role_ids):
+            await org.get_row(session, t.roles, role_id)
+            codes = (
+                await session.scalars(
+                    sa.select(t.role_permissions.c.permission_code).where(
+                        t.role_permissions.c.role_id == role_id
+                    )
+                )
+            ).all()
+            for code in codes:
+                await require(session, principal, code)
+            await session.execute(
+                t.role_bindings.insert().values(
+                    tenant_id=principal.tenant_id,
+                    member_id=member_id,
+                    role_id=role_id,
+                    scope_type="TENANT",
+                )
+            )
+
+
 @router.post("/members", tags=["organization"])
-async def member_create(payload: s.Member, revision: Revision, ctx: Context):
+async def member_create(payload: s.Member, revision: Revision, ctx: Context, request: Request):
     session, principal = ctx
     principal = await org.mutation(session, principal, revision)
     await require(session, principal, "member.manage")
     member_attributes(principal, payload)
+    cfg = request.app.state.settings
+    demo = cfg.demo_mode and not cfg.is_production and cfg.postgres_schema == "jwm_local"
+    if len(payload.password.get_secret_value()) < 12 and not demo:
+        raise SecurityError("PASSWORD_TOO_SHORT", 422)
     # Existing global identities are linked only through the offline provisioning CLI,
     # never by resetting someone else's password from a tenant admin endpoint.
     user_id, member_id = uuid4(), uuid4()
@@ -298,6 +402,7 @@ async def member_create(payload: s.Member, revision: Revision, ctx: Context):
             allowed_regions=payload.allowed_regions,
         )
     )
+    await member_access(session, principal, member_id, payload, creating=True)
     return await org.changed(session, principal, "member.create", "member", member_id)
 
 
@@ -307,11 +412,18 @@ async def member_update(member_id: UUID, payload: s.MemberUpdate, revision: Revi
     principal = await org.mutation(session, principal, revision)
     await require(session, principal, "member.manage")
     member_attributes(principal, payload)
-    await org.get_row(session, t.members, member_id)
+    member = await org.get_row(session, t.members, member_id)
+    if member["deleted_at"]:
+        raise SecurityError("NOT_FOUND", 404)
     await session.execute(
         t.members.update()
         .where(t.members.c.id == member_id)
-        .values(**payload.model_dump(), updated_at=await tenant_now(session))
+        .values(
+            **payload.model_dump(
+                exclude={"company_id", "department_id", "position_id", "role_ids"}
+            ),
+            updated_at=await tenant_now(session),
+        )
     )
     if payload.status == "DISABLED":
         await session.execute(
@@ -319,6 +431,7 @@ async def member_update(member_id: UUID, payload: s.MemberUpdate, revision: Revi
             .where(t.sessions.c.member_id == member_id)
             .values(revoked_at=await tenant_now(session))
         )
+    await member_access(session, principal, member_id, payload)
     await ensure_admin(session)
     return await org.changed(session, principal, "member.update", "member", member_id)
 
@@ -456,6 +569,10 @@ async def kb_create(payload: s.KnowledgeBase, revision: Revision, ctx: Context):
     principal = await org.mutation(session, principal, revision)
     await require(session, principal, "kb.manage", ResourceScope(payload.company_id))
     await org.get_row(session, t.companies, payload.company_id)
+    if payload.access_department_id:
+        department = await org.get_row(session, t.departments, payload.access_department_id)
+        if department["company_id"] != payload.company_id:
+            raise SecurityError("INVALID_DEPARTMENT", 422)
     if (
         payload.region not in principal.allowed_regions
         or payload.classification_floor > principal.clearance_level
@@ -468,6 +585,15 @@ async def kb_create(payload: s.KnowledgeBase, revision: Revision, ctx: Context):
             tenant_id=principal.tenant_id,
             owner_member_id=principal.member_id,
             **payload.model_dump(),
+        )
+    )
+    await session.execute(
+        t.kb_grants.insert().values(
+            tenant_id=principal.tenant_id,
+            kb_id=row_id,
+            member_id=principal.member_id,
+            effect="ALLOW",
+            action="kb.read",
         )
     )
     return await org.changed(session, principal, "kb.create", "knowledge_base", row_id)
@@ -556,10 +682,13 @@ async def knowledge_bases(
     kb = t.knowledge_bases
     scope = ResourceScope(kb.c.company_id, kb_id=kb.c.id)
     query = sa.select(kb).where(
+        kb.c.deleted_at.is_(None),
+        kb.c.region.in_(principal.allowed_regions),
+        kb.c.classification_floor <= principal.clearance_level,
         sa.or_(
             rbac(principal, "kb.manage", scope),
             sa.and_(rbac(principal, "kb.read", scope), kb_gate(principal)),
-        )
+        ),
     )
     if after:
         query = query.where(kb.c.id > after)
@@ -626,6 +755,10 @@ async def role_delete(role_id: UUID, revision: Revision, ctx: Context):
     role = await org.get_row(session, t.roles, role_id)
     if role["system_managed"]:
         raise SecurityError("SYSTEM_ROLE_IMMUTABLE", 409)
+    if await session.scalar(
+        sa.select(t.role_bindings.c.id).where(t.role_bindings.c.role_id == role_id).limit(1)
+    ):
+        raise SecurityError("ROLE_IN_USE", 409)
     await session.execute(
         t.role_permissions.delete().where(t.role_permissions.c.role_id == role_id)
     )
@@ -646,6 +779,14 @@ async def version_access(
     await require(session, principal, "policy.manage", scope)
     if version["review_status"] != "DRAFT":
         raise SecurityError("VERSION_ACCESS_FROZEN", 409)
+    if payload.access_department_id:
+        department = await org.get_row(session, t.departments, payload.access_department_id)
+        if department["company_id"] != document["owning_company_id"]:
+            raise SecurityError("INVALID_DEPARTMENT", 422)
+    if payload.visibility == "DEPARTMENT" and not (
+        payload.access_department_id or document["owning_department_id"]
+    ):
+        raise SecurityError("DEPARTMENT_REQUIRED", 422)
     if (
         payload.classification > principal.clearance_level
         or payload.classification < kb["classification_floor"]
@@ -685,6 +826,7 @@ async def version_access(
         .where(t.versions.c.id == version_id)
         .values(
             classification=payload.classification,
+            access_department_id=payload.access_department_id,
             visibility=payload.visibility,
             external_processing_allowed=payload.external_processing_allowed,
             include_descendants=payload.include_descendants,
