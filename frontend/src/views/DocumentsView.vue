@@ -16,6 +16,7 @@ const mode = computed(() =>
 );
 const selected = ref(String(route.query.kb || session.bases[0]?.id || ""));
 const rows = ref<Row[]>([]),
+  companies = ref<Row[]>([]),
   versions = ref<Row[]>([]),
   departments = ref<Row[]>([]),
   permissions = ref<string[]>([]),
@@ -29,7 +30,7 @@ const error = ref(""),
   busy = ref(false),
   loading = ref(false),
   search = ref(""),
-  status = ref(""),
+  status = ref(String(route.query.status || "")),
   visibilityFilter = ref("");
 const file = ref<File | null>(null),
   fileInput = ref<HTMLInputElement>(),
@@ -47,6 +48,8 @@ const form = reactive<Row>({
   effective_from: "",
   effective_until: "",
   external_processing_allowed: false,
+  access_department_id: "",
+  include_descendants: false,
 });
 const kb = computed(() => session.bases.find((b) => b.id === selected.value));
 const visible = computed(() =>
@@ -77,7 +80,7 @@ const labels: Record<string, string> = {
   CANCELLED: "已取消",
   TENANT: "租户内公开",
   COMPANY: "本公司",
-  DEPARTMENT: "本部门",
+  DEPARTMENT: "指定部门",
   TARGETED: "指定主体",
   PRIVATE: "仅本人",
 };
@@ -141,11 +144,19 @@ async function changeBase() {
       company_id: kb.value.company_id,
       kb_id: selected.value,
     });
-    const assignment = session.assignments.find(
-      (a) => a.company_id === kb.value?.company_id,
-    );
-    form.owning_company_id = kb.value.company_id;
+    const assignment =
+      session.assignments.find((a) => a.company_id === kb.value?.company_id) ||
+      session.assignments[0];
+    form.owning_company_id = assignment?.company_id || kb.value.company_id;
     form.owning_department_id = assignment?.department_id || "";
+    form.access_department_id = assignment?.department_id || "";
+    if (permissions.value.includes("document.upload")) {
+      const options = await api(
+        `/knowledge-bases/${selected.value}/upload-options`,
+      );
+      departments.value = options.departments;
+      companies.value = options.companies;
+    }
     form.classification = Math.max(
       kb.value.classification_floor,
       Number(form.classification),
@@ -194,6 +205,10 @@ function payload() {
   return {
     ...form,
     owning_department_id: form.owning_department_id || null,
+    access_department_id:
+      form.visibility === "DEPARTMENT"
+        ? form.access_department_id || form.owning_department_id || null
+        : null,
     effective_from: form.effective_from
       ? new Date(form.effective_from).toISOString()
       : null,
@@ -210,15 +225,22 @@ async function upload() {
     const data = new FormData();
     data.append("file", file.value);
     data.append("metadata", JSON.stringify(payload()));
-    await api(`/knowledge-bases/${selected.value}/documents`, {
+    const created = await api(`/knowledge-bases/${selected.value}/documents`, {
       method: "POST",
       body: data,
       headers: { "Idempotency-Key": crypto.randomUUID() },
     });
-    notice.value = "草稿已保存，请打开版本详情提交审核。";
+    notice.value = `已保存为 v${created.version_no} 草稿，请手动提交审核。`;
     file.value = null;
     if (fileInput.value) fileInput.value.value = "";
-    await router.push({ path: "/documents", query: { kb: selected.value } });
+    await router.push({
+      path: "/documents",
+      query: {
+        kb: selected.value,
+        document: created.document_id,
+        version: created.version_no,
+      },
+    });
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -298,6 +320,8 @@ function editMetadata(v: Row) {
     effective_from: local(v.effective_from),
     effective_until: local(v.effective_until),
     external_processing_allowed: v.external_processing_allowed,
+    access_department_id: v.access_department_id || "",
+    include_descendants: v.include_descendants,
   });
   editVersion.value = v.id;
   metadataOpen.value = true;
@@ -325,6 +349,10 @@ onMounted(async () => {
     if (session.can("organization.read"))
       departments.value = await allPages("/departments");
     await changeBase();
+    if (route.query.document) {
+      const row = rows.value.find((r) => r.id === route.query.document);
+      if (row) await inspect(row);
+    }
   } catch (e) {
     error.value = (e as Error).message;
   }
@@ -335,6 +363,13 @@ onMounted(async () => {
 onUnmounted(() => clearInterval(timer));
 </script>
 <template>
+  <el-alert
+    v-if="route.query.version"
+    :title="`文档已保存为 v${route.query.version} 草稿，确认后请点击「提交审核」。`"
+    type="success"
+    show-icon
+    :closable="false"
+  />
   <div class="heading">
     <div class="eyebrow">GOVERNED KNOWLEDGE</div>
     <h1>
@@ -395,9 +430,15 @@ onUnmounted(() => clearInterval(timer));
       </div>
       <div v-if="uploadStep === 2" class="form-grid">
         <label
-          >所属公司 UUID<input
-            v-model.trim="form.owning_company_id"
-            required /></label
+          >所属公司<el-select
+            v-model="form.owning_company_id"
+            filterable
+            placeholder="选择所属公司"
+            ><el-option
+              v-for="c in companies"
+              :key="c.id"
+              :label="c.name"
+              :value="c.id" /></el-select></label
         ><label
           >所属部门<select
             v-if="departments.length"
@@ -448,6 +489,23 @@ onUnmounted(() => clearInterval(timer));
               {{ labels[v] }}
             </option>
           </select></label
+        ><label v-if="form.visibility === 'DEPARTMENT'"
+          >指定访问部门<el-select
+            v-model="form.access_department_id"
+            filterable
+            placeholder="选择具体部门"
+            ><el-option
+              v-for="d in departments.filter(
+                (d) => d.company_id === form.owning_company_id,
+              )"
+              :key="d.id"
+              :label="d.name"
+              :value="d.id" /></el-select></label
+        ><label v-if="form.visibility === 'DEPARTMENT'" class="check"
+          ><input
+            type="checkbox"
+            v-model="form.include_descendants"
+          />包含指定部门的下属部门</label
         ><label
           >生效时间（本机时区）<input
             v-model="form.effective_from"
@@ -547,7 +605,8 @@ onUnmounted(() => clearInterval(timer));
           <tr v-for="r in visible" :key="r.id">
             <td>
               <strong>{{ r.title }}</strong><small class="block"
-                >{{ r.filename }} · v{{ r.version_no }}</small
+                >{{ r.filename }} ·
+                <el-tag size="small">v{{ r.version_no }}</el-tag></small
               >
             </td>
             <td>{{ r.classification }} · {{ labels[r.visibility] }}</td>

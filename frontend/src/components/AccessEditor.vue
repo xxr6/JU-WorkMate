@@ -44,6 +44,10 @@ async function submit() {
     await props.save({
       classification: Number(data.classification),
       visibility: data.visibility,
+      access_department_id:
+        data.visibility === "DEPARTMENT"
+          ? data.access_department_id || null
+          : null,
       include_descendants: data.include_descendants,
       external_processing_allowed: data.external_processing_allowed,
       abac_rules: {
@@ -100,12 +104,15 @@ async function submit() {
             >可见范围<select v-model="data.visibility">
               <option value="TENANT">租户内公开</option>
               <option value="COMPANY">本公司</option>
-              <option value="DEPARTMENT">本部门</option>
+              <option value="DEPARTMENT">指定部门</option>
               <option value="TARGETED">指定主体（ACL）</option>
               <option value="PRIVATE">仅本人</option>
             </select></label
           >
-          <label class="check"
+          <label v-if="data.visibility === 'DEPARTMENT'"
+            >指定访问部门 UUID（留空使用所属部门）<input
+              v-model.trim="data.access_department_id" /></label
+          ><label class="check"
             ><input
               type="checkbox"
               v-model="data.include_descendants"

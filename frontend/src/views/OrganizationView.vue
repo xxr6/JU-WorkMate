@@ -3,10 +3,14 @@ import { computed, onMounted, ref } from "vue";
 import EntityPanel, { type Field } from "../components/EntityPanel.vue";
 import { allPages, type Row } from "../api/client";
 import { useSession } from "../stores/session";
+import { useRoute } from "vue-router";
+import { api } from "../api/client";
+const route = useRoute(),
+  roles = ref<Row[]>([]);
 const session = useSession(),
   error = ref(""),
   loading = ref(false),
-  tab = ref("companies");
+  tab = ref(String(route.query.tab || "companies"));
 const companies = ref<Row[]>([]),
   departments = ref<Row[]>([]),
   positions = ref<Row[]>([]),
@@ -75,11 +79,18 @@ const positionFields = computed<Field[]>(() => [
   { key: "name", label: "岗位名称", required: true },
 ]);
 const memberFields = computed<Field[]>(() => [
-  { key: "login_name", label: "登录名（创建后固定）", required: true },
+  { key: "login_name", label: "登录名", required: true, disabledOnEdit: true },
   {
     key: "password",
-    label: "初始密码（仅新建，至少 12 位）",
+    label: session.me?.demo_mode
+      ? "初始密码（演示环境至少 6 位）"
+      : "初始密码（至少 12 位）",
     type: "password",
+    required: true,
+    visible: (r) => !r.__editing,
+    help: session.me?.demo_mode
+      ? "演示环境至少 6 位，例如 123456"
+      : "正式环境至少 12 位",
   },
   {
     key: "status",
@@ -90,12 +101,44 @@ const memberFields = computed<Field[]>(() => [
     ],
     initial: "ACTIVE",
   },
-  { key: "clearance_level", label: "密级上限 0–3", type: "number", initial: 0 },
+  {
+    key: "clearance_level",
+    label: "密级上限（0 公开 / 1 内部 / 2 机密 / 3 严格保密）",
+    type: "number",
+    initial: 1,
+  },
   {
     key: "allowed_regions",
     label: "允许区域（逗号分隔）",
     type: "csv",
-    initial: session.me?.allowed_regions || [],
+    initial: session.me?.region ? [session.me.region] : [],
+  },
+  {
+    key: "company_id",
+    label: "所属公司",
+    options: companyOptions.value,
+    required: true,
+  },
+  {
+    key: "department_id",
+    label: "所属部门",
+    options: deptOptions.value,
+    required: true,
+  },
+  {
+    key: "position_id",
+    label: "岗位",
+    options: positionOptions.value,
+    nullable: true,
+  },
+  {
+    key: "role_ids",
+    label: "租户角色",
+    type: "multi",
+    required: true,
+    options: roles.value.map((r) => ({ value: r.id, label: r.name })),
+    initial: roles.value.filter((r) => r.code === "employee").map((r) => r.id),
+    help: "公司/部门范围角色在角色权限中绑定；此处只维护租户角色。",
   },
 ]);
 const assignmentFields = computed<Field[]>(() => [
@@ -162,6 +205,7 @@ async function load() {
     members.value = session.can("member.manage")
       ? await allPages("/members")
       : [];
+    if (session.can("role.manage")) roles.value = await allPages("/roles");
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -172,16 +216,19 @@ function save(resource: string) {
   return async (payload: Row, id?: string) => {
     if (resource === "members") {
       if (id) {
-        const { status, clearance_level, allowed_regions } = payload;
-        payload = { status, clearance_level, allowed_regions };
+        delete payload.login_name;
+        delete payload.password;
       } else {
         delete payload.status;
-        if (!payload.password || payload.password.length < 12)
-          throw Error("初始密码至少 12 位");
+        if (
+          !payload.password ||
+          payload.password.length < (session.me?.demo_mode ? 6 : 12)
+        )
+          throw Error(
+            session.me?.demo_mode ? "演示密码至少 6 位" : "初始密码至少 12 位",
+          );
       }
     }
-    if (resource === "assignments" && id)
-      throw Error("任职不可覆盖，请移除后新增，保留审计轨迹。");
     await session.mutate(
       `/${resource}${id ? "/" + id : ""}`,
       id ? "PUT" : "POST",
@@ -325,19 +372,25 @@ onMounted(load);
       { key: 'status', label: '状态' },
       { key: 'clearance_level', label: '密级上限' },
       {
+        key: 'department_id',
+        label: '所属部门',
+        render: (r) => nameOf(departments, r.department_id),
+      },
+      {
         key: 'allowed_regions',
         label: '允许区域',
         render: (r) => r.allowed_regions.join(', '),
       },
     ]"
     :save="session.can('member.manage') ? save('members') : undefined"
+    :before-edit="(r) => api('/members/' + r.id)"
+    :remove="session.can('member.manage') ? remove('members') : undefined"
   />
   <EntityPanel
     v-if="tab === 'assignments'"
     title="任职"
     :rows="assignments"
     :fields="assignmentFields"
-    :editable="() => false"
     allow-remove-readonly
     :columns="[
       {

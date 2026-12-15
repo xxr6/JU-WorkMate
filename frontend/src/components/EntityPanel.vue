@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { computed, ref } from "vue";
+import { ElMessage, ElMessageBox } from "element-plus";
+import { Plus, EditPen, Delete, Search } from "@element-plus/icons-vue";
 import type { Row } from "../api/client";
 export type Field = {
   key: string;
@@ -10,6 +12,10 @@ export type Field = {
   options?: { value: string; label: string }[];
   initial?: any;
   visible?: (row: Row) => boolean;
+  help?: string;
+  min?: number;
+  max?: number;
+  disabledOnEdit?: boolean;
 };
 const props = defineProps<{
   title: string;
@@ -26,14 +32,34 @@ const model = ref<Row>({}),
   editor = ref(false),
   editId = ref<string>(),
   busy = ref(false),
-  error = ref("");
+  error = ref(""),
+  search = ref(""),
+  page = ref(1);
 const shown = computed(() =>
-  props.fields.filter((f) => !f.visible || f.visible(model.value)),
+  props.fields.filter(
+    (f) =>
+      !f.visible || f.visible({ ...model.value, __editing: !!editId.value }),
+  ),
+);
+const filtered = computed(() =>
+  props.rows.filter(
+    (r) =>
+      !search.value ||
+      props.columns.some((c) =>
+        String(c.render ? c.render(r) : r[c.key] || "")
+          .toLowerCase()
+          .includes(search.value.toLowerCase()),
+      ),
+  ),
+);
+const paged = computed(() =>
+  filtered.value.slice((page.value - 1) * 10, page.value * 10),
 );
 async function edit(row?: Row) {
   error.value = "";
   try {
     const data = row && props.beforeEdit ? await props.beforeEdit(row) : row;
+    editId.value = row?.id;
     model.value = Object.fromEntries(
       props.fields.map((f) => {
         let value =
@@ -51,7 +77,6 @@ async function edit(row?: Row) {
         return [f.key, value];
       }),
     );
-    editId.value = row?.id;
     editor.value = true;
   } catch (e) {
     error.value = (e as Error).message;
@@ -63,21 +88,30 @@ async function submit() {
   try {
     const data: Row = {};
     for (const f of shown.value) {
-      let value = model.value[f.key];
+      let v = model.value[f.key];
+      if (
+        f.required &&
+        (v === "" ||
+          v === null ||
+          v === undefined ||
+          (Array.isArray(v) && !v.length))
+      )
+        throw Error(`请填写${f.label}`);
       if (f.type === "csv")
-        value = String(value)
+        v = String(v)
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean);
-      else if (f.type === "number") value = Number(value);
+      else if (f.type === "number") v = Number(v);
       else if (f.type === "datetime-local")
-        value = value ? new Date(value).toISOString() : null;
-      else if (value === "" && f.nullable) value = null;
-      data[f.key] = value;
+        v = v ? new Date(v).toISOString() : null;
+      else if (v === "" && f.nullable) v = null;
+      data[f.key] = v;
     }
     await props.save?.(data, editId.value);
     editor.value = false;
     model.value = {};
+    ElMessage.success("保存成功");
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -85,12 +119,24 @@ async function submit() {
   }
 }
 async function destroy(row: Row) {
-  if (!window.confirm(`确认移除 ${row.name || row.login_name || row.id}？`))
+  try {
+    await ElMessageBox.confirm(
+      `确认删除「${row.name || row.login_name || row.id}」？有关联人员或业务引用时系统会阻止删除。`,
+      "删除确认",
+      {
+        type: "warning",
+        confirmButtonText: "确认删除",
+        cancelButtonText: "取消",
+      },
+    );
+  } catch {
     return;
+  }
   busy.value = true;
   error.value = "";
   try {
     await props.remove?.(row);
+    ElMessage.success("删除成功");
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -101,107 +147,141 @@ async function destroy(row: Row) {
 <template>
   <section class="card entity-panel">
     <div class="toolbar">
-      <h2>{{ title }}</h2>
-      <button v-if="save" class="primary" @click="edit()">新增</button>
-    </div>
-    <p v-if="error" role="alert" class="alert error">{{ error }}</p>
-    <div class="table-scroll">
-      <table>
-        <thead>
-          <tr>
-            <th v-for="c in columns" :key="c.key">{{ c.label }}</th>
-            <th v-if="save || remove">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in rows" :key="row.id">
-            <td v-for="c in columns" :key="c.key">
-              {{ c.render ? c.render(row) : (row[c.key] ?? "—") }}
-            </td>
-            <td v-if="save || remove" class="actions">
-              <button
-                v-if="save && (!editable || editable(row))"
-                @click="edit(row)"
-                :disabled="busy"
-              >
-                编辑</button
-              ><button
-                v-if="
-                  remove && (allowRemoveReadonly || !editable || editable(row))
-                "
-                @click="destroy(row)"
-                :disabled="busy"
-              >
-                移除</button
-              ><slot name="actions" :row="row" />
-            </td>
-          </tr>
-          <tr v-if="!rows.length">
-            <td :colspan="columns.length + 1" class="empty">暂无记录</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <dialog
-      v-modal="
-        () => {
-          if (!busy) {
-            editor = false;
-            model = {};
-          }
-        }
-      "
-      :open="editor"
-      v-if="editor"
-      class="modal-dialog"
-      aria-modal="true"
-      :aria-label="title"
-    >
-      <div class="toolbar">
-        <h2>{{ editId ? "编辑" : "新增" }}{{ title }}</h2>
-        <button
-          @click="
-            editor = false;
-            model = {};
-          "
-          :disabled="busy"
-        >
-          关闭
-        </button>
+      <div>
+        <h2>{{ title }}</h2>
+        <el-tag size="small" type="info">{{ rows.length }} 条记录</el-tag>
       </div>
-      <form @submit.prevent="submit" class="form-grid">
-        <label
+      <div>
+        <el-input
+          v-model="search"
+          :prefix-icon="Search"
+          placeholder="搜索记录"
+          clearable
+          @input="page = 1"
+        /><el-button v-if="save" type="primary" :icon="Plus" @click="edit()"
+          >新增{{ title }}</el-button
+        >
+      </div>
+    </div>
+    <el-alert
+      v-if="error && !editor"
+      :title="error"
+      type="error"
+      show-icon
+      closable
+      @close="error = ''"
+    />
+    <el-table
+      :data="paged"
+      stripe
+      style="width: 100%"
+      row-key="id"
+      empty-text="暂无记录，点击新增开始维护"
+      ><el-table-column
+        v-for="c in columns"
+        :key="c.key"
+        :label="c.label"
+        min-width="130"
+        show-overflow-tooltip
+        ><template #default="{ row }">{{
+          c.render ? c.render(row) : (row[c.key] ?? "—")
+        }}</template></el-table-column
+      >
+      <el-table-column
+        v-if="save || remove"
+        label="操作"
+        min-width="230"
+        fixed="right"
+        ><template #default="{ row }"
+          ><el-button
+            v-if="save && (!editable || editable(row))"
+            link
+            type="primary"
+            :icon="EditPen"
+            @click="edit(row)"
+            :disabled="busy"
+            >编辑</el-button
+          ><el-button
+            v-if="remove && (allowRemoveReadonly || !editable || editable(row))"
+            link
+            type="danger"
+            :icon="Delete"
+            @click="destroy(row)"
+            :disabled="busy"
+            >删除</el-button
+          ><slot name="actions" :row="row" /></template
+      ></el-table-column> </el-table
+    ><el-pagination
+      v-if="filtered.length > 10"
+      v-model:current-page="page"
+      :page-size="10"
+      :total="filtered.length"
+      layout="total, prev, pager, next"
+      class="panel-pagination"
+    />
+    <el-dialog
+      v-model="editor"
+      :title="`${editId ? '编辑' : '新增'}${title}`"
+      width="min(760px, calc(100vw - 32px))"
+      destroy-on-close
+      :close-on-click-modal="false"
+      :close-on-press-escape="!busy"
+      @closed="model = {}"
+    >
+      <el-alert
+        v-if="error"
+        :title="error"
+        type="error"
+        show-icon
+        :closable="false"
+      />
+      <el-form label-position="top" class="form-grid" @submit.prevent="submit"
+        ><el-form-item
           v-for="f in shown"
           :key="f.key"
-          :class="{ check: f.type === 'checkbox' }"
-          >{{ f.label }}
-          <select
+          :label="f.label"
+          :required="f.required"
+        >
+          <el-select
             v-if="f.options?.length"
             v-model="model[f.key]"
             :multiple="f.type === 'multi'"
-            :required="f.required"
-          >
-            <option v-if="f.nullable" value="">不设置</option>
-            <option v-for="o in f.options" :key="o.value" :value="o.value">
-              {{ o.label }}
-            </option>
-          </select>
-          <input
+            filterable
+            :clearable="f.nullable"
+            :disabled="!!editId && f.disabledOnEdit"
+            style="width: 100%"
+            :placeholder="`请选择${f.label}`"
+            ><el-option
+              v-for="o in f.options"
+              :key="o.value"
+              :value="o.value"
+              :label="o.label"
+          /></el-select>
+          <el-switch v-else-if="f.type === 'checkbox'" v-model="model[f.key]" />
+          <el-input-number
+            v-else-if="f.type === 'number'"
+            v-model="model[f.key]"
+            :min="f.min ?? 0"
+            :max="f.max ?? 3"
+            style="width: 100%"
+          />
+          <el-input
             v-else
             v-model="model[f.key]"
             :type="f.type === 'csv' ? 'text' : f.type || 'text'"
-            :required="f.required"
+            :show-password="f.type === 'password'"
+            :disabled="!!editId && f.disabledOnEdit"
             :autocomplete="f.type === 'password' ? 'new-password' : 'off'"
           />
-        </label>
-        <div class="form-footer">
-          <button class="primary" :disabled="busy">
-            {{ busy ? "保存中…" : "保存" }}</button><span
-            >授权修改即时生效；冲突时请刷新后重试。</span
-          >
-        </div>
-      </form>
-      <p v-if="error" role="alert" class="alert error">{{ error }}</p>
-    </dialog>
+          <div v-if="f.help" class="field-help">{{ f.help }}</div></el-form-item
+        ></el-form
+      >
+      <template #footer
+        ><el-button @click="editor = false" :disabled="busy">取消</el-button
+        ><el-button type="primary" @click="submit" :loading="busy"
+          >保存</el-button
+        ></template
+      >
+    </el-dialog>
   </section>
 </template>

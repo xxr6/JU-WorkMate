@@ -17,6 +17,14 @@ export class ApiError extends Error {
       VALIDATION_ERROR: "参数不合法，请检查必填项、UUID、密级和时间范围",
       RESOURCE_CONFLICT: "资源编码重复或关联无效，请检查后刷新重试",
       CONVERSATION_BUSY: "此会话正在处理问题",
+      ROLE_IN_USE: "角色已分配给用户，解除绑定后才能删除",
+      ORGANIZATION_HAS_MEMBERS: "该部门或岗位仍有人员，转移任职后才能删除",
+      ORGANIZATION_NODE_IN_USE: "存在下级部门，请先调整组织结构",
+      PASSWORD_TOO_SHORT: "正式环境密码至少 12 位",
+      INVALID_ASSIGNMENT: "公司、部门和岗位不匹配",
+      INVALID_DEPARTMENT: "指定部门必须属于当前公司",
+      DEPARTMENT_REQUIRED: "请选择具体的生效部门",
+      CANNOT_DELETE_SELF: "不能删除当前登录账号",
     };
     super(`${labels[code] || code}${trace ? ` · 追踪 ${trace}` : ""}`);
   }
@@ -125,11 +133,14 @@ export async function request(
         clearSession();
         expired();
       }
-      throw new ApiError(
+      const failure = new ApiError(
         data.code || `HTTP_${response.status}`,
         data.trace_id,
         response.status,
       );
+      if (data.code === "VALIDATION_ERROR" && Array.isArray(data.fields))
+        failure.message += ` · 字段 ${data.fields.join("、")}`;
+      throw failure;
     }
     if (!response.body) return response;
     const reader = response.body.getReader();

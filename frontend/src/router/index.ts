@@ -19,6 +19,21 @@ const router = createRouter({
       meta: { title: "知识文档" },
     },
     {
+      path: "/knowledge",
+      component: () => import("../views/KnowledgeView.vue"),
+      meta: { title: "我的知识库" },
+    },
+    {
+      path: "/archives",
+      component: () => import("../views/ArchivesView.vue"),
+      meta: { title: "归档文档" },
+    },
+    {
+      path: "/operations",
+      component: () => import("../views/OperationsView.vue"),
+      meta: { title: "系统运维", permission: "system.manage" },
+    },
+    {
       path: "/upload",
       component: () => import("../views/DocumentsView.vue"),
       meta: { title: "上传文档", permission: "document.upload" },
