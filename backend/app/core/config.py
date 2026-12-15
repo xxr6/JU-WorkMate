@@ -35,6 +35,14 @@ class Settings(BaseSettings):
     postgres_db: str | None = None
     postgres_user: str | None = None
     postgres_password: SecretStr | None = None
+    postgres_schema: str = Field(default="jwm", pattern=r"^[a-z][a-z0-9_]{0,62}$")
+    postgres_ssl: Literal["disable", "require", "verify-full"] = "require"
+    postgres_migration_user: str | None = None
+    postgres_migration_password: SecretStr | None = None
+    database_enabled: bool = False
+    access_token_minutes: int = Field(default=15, ge=1, le=60)
+    refresh_token_days: int = Field(default=7, ge=1, le=30)
+    login_attempt_limit: int = Field(default=10, ge=1, le=100)
     redis_host: str | None = None
     redis_port: int = Field(default=6379, ge=1, le=65535)
     redis_password: SecretStr | None = None

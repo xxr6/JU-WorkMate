@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jwm-backend"
-version = "0.1.0"
+version = "0.2.0"
 description = "Enterprise RAG knowledge base backend"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -13,6 +13,11 @@ dependencies = [
   "pydantic>=2.10,<3",
   "pydantic-settings>=2.7,<3",
   "python-dotenv>=1.0,<2",
+  "sqlalchemy[asyncio]>=2.0.38,<2.1",
+  "asyncpg>=0.30,<1",
+  "alembic>=1.14,<2",
+  "PyJWT>=2.10,<3",
+  "argon2-cffi>=23.1,<26",
 ]
 
 [dependency-groups]
