@@ -148,6 +148,22 @@ def world(pg):
                     index_status="READY",
                 )
             )
+            run_id = uuid4()
+            await session.execute(
+                t.ingestion_runs.insert().values(
+                    id=run_id,
+                    tenant_id=a["tenant_id"],
+                    version_id=version,
+                    generation=1,
+                    state="READY",
+                    chunker_config={"size": 1600, "overlap": 150},
+                )
+            )
+            await session.execute(
+                t.versions.update()
+                .where(t.versions.c.id == version)
+                .values(current_ingestion_run_id=run_id)
+            )
             await session.execute(
                 t.documents.update()
                 .where(t.documents.c.id == doc)

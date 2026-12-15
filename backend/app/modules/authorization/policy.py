@@ -160,7 +160,7 @@ def kb_gate(principal, action="kb.read"):
     )
 
 
-def document_predicate(principal, action="document.read"):
+def document_predicate(principal, action="document.read", *, unpublished=False, review=False):
     d, v, kb, a = t.documents, t.versions, t.knowledge_bases, t.assignments
     scope = ResourceScope(d.c.owning_company_id, d.c.owning_department_id, d.c.kb_id)
     allow = grant_exists(t.version_grants, "version_id", v.c.id, principal, action, "ALLOW", scope)
@@ -230,25 +230,32 @@ def document_predicate(principal, action="document.read"):
         v.c.classification <= principal.clearance_level,
         rbac(principal, action, scope),
         kb_gate(principal),
-        visibility,
+        sa.true() if review else visibility,
         ~deny,
         known_keys == sa.cast({}, t.JSONB),
         region_rule,
         company_rule,
         position_rule,
     ]
-    if action not in {"document.preview", "document.history.read"}:
+    if not unpublished and action not in {"document.preview", "document.history.read"}:
         conditions += [
             d.c.current_version_id == v.c.id,
             v.c.review_status == "APPROVED",
             v.c.index_status == "READY",
+            sa.exists(
+                sa.select(1).where(
+                    t.ingestion_runs.c.id == v.c.current_ingestion_run_id,
+                    t.ingestion_runs.c.version_id == v.c.id,
+                    t.ingestion_runs.c.state == "READY",
+                )
+            ),
             sa.or_(v.c.effective_from.is_(None), v.c.effective_from <= now),
             sa.or_(v.c.effective_until.is_(None), v.c.effective_until > now),
         ]
     return sa.and_(*conditions)
 
 
-def document_query(principal, action="document.read"):
+def document_query(principal, action="document.read", *, unpublished=False, review=False):
     d, v, kb = t.documents, t.versions, t.knowledge_bases
     return (
         sa.select(d.c.id, d.c.title, v.c.id.label("version_id"))
@@ -257,7 +264,7 @@ def document_query(principal, action="document.read"):
                 kb, sa.and_(d.c.kb_id == kb.c.id, d.c.tenant_id == kb.c.tenant_id)
             )
         )
-        .where(document_predicate(principal, action))
+        .where(document_predicate(principal, action, unpublished=unpublished, review=review))
     )
 
 

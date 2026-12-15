@@ -25,7 +25,7 @@ class Principal:
     tenant_id: UUID
     member_id: UUID
     user_id: UUID
-    session_id: UUID
+    session_id: UUID | None
     clearance_level: int
     allowed_regions: tuple[str, ...]
 

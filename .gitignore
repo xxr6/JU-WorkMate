@@ -51,6 +51,7 @@ coverage.xml
 # 运行时生成的产物（上传文件、索引库、浏览器调试缓存）
 # ============================================================
 .playwright-cli/
+output/playwright/
 **/data/uploads/
 **/data/library.json
 runtime/

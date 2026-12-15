@@ -51,6 +51,15 @@ class Settings(BaseSettings):
     minio_secret_key: SecretStr | None = None
     minio_secure: bool = True
     minio_bucket: str | None = None
+    storage_enabled: bool = False
+    upload_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    document_max_extracted_chars: int = Field(default=2_000_000, ge=1000)
+    chunk_size: int = Field(default=1600, ge=200, le=8000)
+    chunk_overlap: int = Field(default=150, ge=0, le=199)
+    ingestion_max_attempts: int = Field(default=3, ge=1, le=10)
+    ingestion_lease_seconds: int = Field(default=600, ge=30, le=3600)
+    redis_queue_db: int = Field(default=3, ge=0, le=15)
+    redis_queue_name: str = Field(default="jwm-ingestion", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     milvus_uri: str | None = None
     milvus_db: str | None = None
     milvus_user: str | None = None
@@ -59,6 +68,11 @@ class Settings(BaseSettings):
     embedding_port: int | None = Field(default=None, ge=1, le=65535)
     embedding_model: str | None = None
     embedding_dimension: int | None = Field(default=None, gt=0)
+    embedding_region: str = "cn"
+    embedding_max_classification: int = Field(default=3, ge=0, le=3)
+    milvus_collection: str = Field(
+        default="jwm_chunks_v1", pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,100}$"
+    )
     deepseek_base_url: str | None = None
     deepseek_model: str | None = None
     deepseek_api_key: SecretStr | None = None

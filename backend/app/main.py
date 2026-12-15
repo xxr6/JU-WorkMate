@@ -1,7 +1,9 @@
 """Application factory. Importing this module has no configuration or I/O side effects."""
 
 import logging
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
@@ -12,23 +14,35 @@ from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException
 
 from app.api import router
-from app.core.config import Settings, load_settings
+from app.core.config import PROJECT_ROOT, Settings, load_settings
 from app.core.errors import SecurityError
 from app.core.logging import close_logging, configure_logging, trace_id_var
+from app.core.upload_limit import UploadLimit
 from app.infrastructure.database import Database
+from app.infrastructure.storage import ObjectStore
 from app.modules.audit.service import record
+from app.modules.knowledge.routes import router as documents_router
 
 logger = logging.getLogger("jwm.api")
 
 
-def create_app(settings: Settings | None = None, *, database: Database | None = None) -> FastAPI:
-    config = settings if settings is not None else load_settings()
+def create_app(
+    settings: Settings | None = None, *, database: Database | None = None, object_store=None
+) -> FastAPI:
+    config = (
+        settings
+        if settings is not None
+        else load_settings(Path(os.environ.get("JWM_ENV_FILE", PROJECT_ROOT / ".env")))
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         handlers = configure_logging(config)
         app.state.database = database or (Database(config) if config.database_enabled else None)
         app.state.database_ready = False
+        app.state.object_store = object_store or (
+            ObjectStore(config) if config.storage_enabled else None
+        )
         if app.state.database is not None:
             try:
                 await app.state.database.check_runtime()
@@ -48,7 +62,7 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
 
     app = FastAPI(
         title="JWM Knowledge Base API",
-        version="0.2.0",
+        version="0.3.0",
         lifespan=lifespan,
         docs_url=None if config.is_production else "/docs",
         redoc_url=None,
@@ -58,7 +72,10 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
     app.state.bootstrap_ready = False
     app.state.database = None
     app.state.database_ready = False
+    app.state.object_store = None
     app.include_router(router)
+    app.include_router(documents_router)
+    app.add_middleware(UploadLimit, max_bytes=config.upload_max_bytes)
 
     @app.exception_handler(SecurityError)
     async def security_error(request: Request, exc: SecurityError):

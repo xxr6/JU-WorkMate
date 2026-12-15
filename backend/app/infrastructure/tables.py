@@ -326,6 +326,165 @@ sa.Index(
     unique=True,
     postgresql_where=assignments.c.is_primary,
 )
+storage_objects = tenant_table(
+    "storage_objects",
+    column("bucket", sa.String(200), nullable=False),
+    column("object_key", sa.Text, nullable=False),
+    column("object_version_id", sa.String(200)),
+    column("sha256", sa.String(64), nullable=False),
+    column("byte_size", sa.BigInteger, nullable=False),
+    column("mime_type", sa.String(200), nullable=False),
+    column("region", sa.String(64), nullable=False),
+    column("state", sa.String(16), nullable=False, server_default="STORED"),
+    sa.UniqueConstraint("tenant_id", "bucket", "object_key"),
+)
+for field in (
+    column("source_object_id", UUID),
+    column("content_sha256", sa.String(64)),
+    column("filename", sa.String(255)),
+    column("byte_size", sa.BigInteger),
+    column("mime_type", sa.String(200)),
+    column("frozen_hash", sa.String(64)),
+    column("current_ingestion_run_id", UUID),
+    column("error_code", sa.String(80)),
+):
+    versions.append_column(field)
+versions.append_constraint(reference("source_object_id", "storage_objects"))
+ingestion_runs = tenant_table(
+    "ingestion_runs",
+    column("version_id", UUID, nullable=False),
+    reference("version_id", "document_versions"),
+    column("generation", sa.Integer, nullable=False),
+    column("state", sa.String(20), nullable=False, server_default="PENDING"),
+    column("parser_version", sa.String(64), nullable=False, server_default="p3-v1"),
+    column("chunker_config", JSONB, nullable=False),
+    column("embedding_model", sa.String(200)),
+    column("embedding_dimension", sa.Integer),
+    column("collection_name", sa.String(100)),
+    column("manifest_object_id", UUID),
+    reference("manifest_object_id", "storage_objects"),
+    column("finished_at", sa.DateTime(timezone=True)),
+    sa.UniqueConstraint("tenant_id", "version_id", "generation"),
+    sa.UniqueConstraint("tenant_id", "version_id", "id"),
+)
+versions.append_constraint(
+    sa.ForeignKeyConstraint(
+        ["tenant_id", "id", "current_ingestion_run_id"],
+        ["ingestion_runs.tenant_id", "ingestion_runs.version_id", "ingestion_runs.id"],
+        name="fk_version_current_ingestion",
+        use_alter=True,
+        deferrable=True,
+        initially="DEFERRED",
+    )
+)
+chunks = tenant_table(
+    "chunks",
+    column("version_id", UUID, nullable=False),
+    reference("version_id", "document_versions"),
+    column("ingestion_run_id", UUID, nullable=False),
+    reference("ingestion_run_id", "ingestion_runs"),
+    column("ordinal", sa.Integer, nullable=False),
+    column("text_body", sa.Text, nullable=False),
+    column("text_sha256", sa.String(64), nullable=False),
+    column("locator", JSONB, nullable=False),
+    column("heading_path", ARRAY(sa.Text), nullable=False),
+    sa.UniqueConstraint("tenant_id", "ingestion_run_id", "ordinal"),
+)
+jobs = tenant_table(
+    "jobs",
+    column("run_id", UUID, nullable=False),
+    reference("run_id", "ingestion_runs"),
+    column("status", sa.String(16), nullable=False, server_default="PENDING"),
+    column("attempts", sa.Integer, nullable=False, server_default="0"),
+    column("lease_until", sa.DateTime(timezone=True)),
+    column("claim_token", UUID),
+    column(
+        "next_retry_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+    column("error_code", sa.String(80)),
+    column("progress", sa.Integer, nullable=False, server_default="0"),
+    sa.UniqueConstraint("tenant_id", "run_id"),
+)
+outbox_events = tenant_table(
+    "outbox_events",
+    column("job_id", UUID, nullable=False),
+    reference("job_id", "jobs"),
+    column(
+        "available_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+    column("dispatched_at", sa.DateTime(timezone=True)),
+    column("attempts", sa.Integer, nullable=False, server_default="0"),
+    sa.UniqueConstraint("tenant_id", "job_id"),
+)
+review_requests = tenant_table(
+    "review_requests",
+    column("version_id", UUID, nullable=False),
+    reference("version_id", "document_versions"),
+    column("submitted_by", UUID, nullable=False),
+    reference("submitted_by", "tenant_members"),
+    column("status", sa.String(16), nullable=False, server_default="SUBMITTED"),
+    column("decided_by", UUID),
+    reference("decided_by", "tenant_members"),
+    column("decided_at", sa.DateTime(timezone=True)),
+    column("reason", sa.String(1000)),
+    sa.UniqueConstraint("tenant_id", "version_id"),
+)
+review_events = tenant_table(
+    "review_events",
+    column("review_request_id", UUID, nullable=False),
+    reference("review_request_id", "review_requests"),
+    column("actor_id", UUID, nullable=False),
+    reference("actor_id", "tenant_members"),
+    column("action", sa.String(32), nullable=False),
+    column("reason", sa.String(1000)),
+    column("snapshot_hash", sa.String(64), nullable=False),
+)
+publication_events = tenant_table(
+    "publication_events",
+    column("document_id", UUID, nullable=False),
+    reference("document_id", "documents"),
+    column("from_version_id", UUID),
+    reference("from_version_id", "document_versions"),
+    column("to_version_id", UUID),
+    reference("to_version_id", "document_versions"),
+    column("actor_id", UUID, nullable=False),
+    reference("actor_id", "tenant_members"),
+    column("action", sa.String(32), nullable=False),
+)
+idempotency_records = tenant_table(
+    "idempotency_records",
+    column("member_id", UUID, nullable=False),
+    reference("member_id", "tenant_members"),
+    column("route", sa.String(200), nullable=False),
+    column("key", sa.String(128), nullable=False),
+    column("request_hash", sa.String(64), nullable=False),
+    column("response", JSONB, nullable=False),
+    column("expires_at", sa.DateTime(timezone=True), nullable=False),
+    sa.UniqueConstraint("tenant_id", "member_id", "route", "key"),
+)
+embedding_profiles = sa.Table(
+    "embedding_profiles",
+    metadata,
+    column("id", UUID, primary_key=True, default=uuid4),
+    column("collection_name", sa.String(100), nullable=False, unique=True),
+    column("provider_fingerprint", sa.String(64), nullable=False),
+    column("embedding_model", sa.String(200)),
+    column("dimension", sa.Integer, nullable=False),
+    column("region", sa.String(64), nullable=False),
+)
+scheduled_publications = tenant_table(
+    "scheduled_publications",
+    column("version_id", UUID, nullable=False),
+    reference("version_id", "document_versions"),
+    column("actor_id", UUID, nullable=False),
+    reference("actor_id", "tenant_members"),
+    column("expected_current_version_id", UUID),
+    reference("expected_current_version_id", "document_versions"),
+    column("due_at", sa.DateTime(timezone=True), nullable=False),
+    column("status", sa.String(16), nullable=False, server_default="PENDING"),
+    column("error_code", sa.String(80)),
+    sa.UniqueConstraint("tenant_id", "version_id"),
+)
 TENANT_TABLES = [table for table in metadata.sorted_tables if "tenant_id" in table.c]
 for table in TENANT_TABLES:
     sa.Index(f"ix_{table.name}_tenant", table.c.tenant_id)

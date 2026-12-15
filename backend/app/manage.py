@@ -120,7 +120,11 @@ async def provision_runtime(database, role, password):
             f"NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD {quoted}"
         )
         await connection.execute(sa.text(f'GRANT USAGE ON SCHEMA "{schema}" TO "{role}"'))
-        mutable = [table.name for table in t.TENANT_TABLES if table.name != "audit_events"]
+        mutable = [
+            table.name
+            for table in t.TENANT_TABLES
+            if table.name not in {"audit_events", "review_events", "publication_events"}
+        ]
         names = ",".join(f'"{name}"' for name in mutable)
         await connection.execute(
             sa.text(
@@ -132,6 +136,12 @@ async def provision_runtime(database, role, password):
         )
         await connection.execute(sa.text(f'GRANT UPDATE(policy_epoch) ON tenants TO "{role}"'))
         await connection.execute(sa.text(f'GRANT INSERT,SELECT ON audit_events TO "{role}"'))
+        await connection.execute(
+            sa.text(
+                f"GRANT INSERT,SELECT ON review_events,publication_events,"
+                f'embedding_profiles TO "{role}"'
+            )
+        )
 
 
 async def execute(args):
